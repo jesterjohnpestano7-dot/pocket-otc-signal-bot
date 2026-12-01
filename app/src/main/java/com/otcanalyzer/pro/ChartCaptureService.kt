@@ -233,13 +233,12 @@ class ChartCaptureService : Service() {
             )
 
             val result = ChartQualityDetector.analyze(bitmap)
-
+val zoomResult = ChartZoomDetector.analyze(bitmap)
             val message = if (result.isReadable) {
-                "Basic image quality passed"
-            } else {
-                "NO TRADE - ${result.message}"
+    "Quality OK | Detail test: ${zoomResult.message}"
+} else {
+    "Image quality failed: ${result.message}"
             }
-
             updateNotification(message)
 
         } catch (e: Exception) {
