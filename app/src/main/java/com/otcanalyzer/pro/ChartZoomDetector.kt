@@ -1,4 +1,3 @@
-
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
@@ -24,20 +23,17 @@ object ChartZoomDetector {
 
         val startX = bitmap.width / 10
         val endX = bitmap.width * 9 / 10
-        val startY = bitmap.height / 5
-        val endY = bitmap.height * 4 / 5
+        val startY = bitmap.height / 4
+        val endY = bitmap.height * 3 / 4
 
-        val stepX = 2
-        val stepY = 3
-
-        val activeColumns = ArrayList<Int>()
+        val candleColumns = ArrayList<Int>()
 
         var x = startX
 
         while (x < endX) {
 
-            var minimum = 255
-            var maximum = 0
+            var coloredPixels = 0
+            var verticalPixels = 0
 
             var y = startY
 
@@ -49,42 +45,61 @@ object ChartZoomDetector {
                 val green = (pixel shr 8) and 0xFF
                 val blue = pixel and 0xFF
 
-                val brightness = (
-                    0.299 * red +
-                    0.587 * green +
-                    0.114 * blue
-                ).toInt()
+                val isGreen =
+                    green > red * 1.15 &&
+                    green > blue * 1.10 &&
+                    green > 70
 
-                minimum = minOf(minimum, brightness)
-                maximum = maxOf(maximum, brightness)
+                val isRed =
+                    red > green * 1.15 &&
+                    red > blue * 1.10 &&
+                    red > 70
 
-                y += stepY
+                if (isGreen || isRed) {
+                    coloredPixels++
+                }
+
+                if (y > startY) {
+                    val previousPixel =
+                        bitmap.getPixel(x, y - 1)
+
+                    val pr = (previousPixel shr 16) and 0xFF
+                    val pg = (previousPixel shr 8) and 0xFF
+                    val pb = previousPixel and 0xFF
+
+                    if (
+                        abs(red - pr) +
+                        abs(green - pg) +
+                        abs(blue - pb) > 80
+                    ) {
+                        verticalPixels++
+                    }
+                }
+
+                y += 2
             }
 
-            val contrast = maximum - minimum
-
-            if (contrast > 45) {
-                activeColumns.add(x)
+            if (coloredPixels >= 2 || verticalPixels >= 5) {
+                candleColumns.add(x)
             }
 
-            x += stepX
+            x += 2
         }
 
-        if (activeColumns.isEmpty()) {
-            return failed("No clear vertical details detected")
+        if (candleColumns.isEmpty()) {
+            return failed("No candle-like details detected")
         }
 
         var groups = 1
         var totalWidth = 0
+        var groupStart = candleColumns[0]
+        var previousX = candleColumns[0]
 
-        var previousX = activeColumns[0]
-        var groupStart = previousX
+        for (i in 1 until candleColumns.size) {
 
-        for (i in 1 until activeColumns.size) {
+            val currentX = candleColumns[i]
 
-            val currentX = activeColumns[i]
-
-            if (currentX - previousX > 12) {
+            if (currentX - previousX > 14) {
                 totalWidth += previousX - groupStart
                 groups++
                 groupStart = currentX
@@ -96,18 +111,22 @@ object ChartZoomDetector {
         totalWidth += previousX - groupStart
 
         val averageWidth =
-            if (groups > 0) {
-                totalWidth.toDouble() / groups
-            } else {
-                0.0
-            }
+            totalWidth.toDouble() / groups
 
         val enoughDetail = groups >= 3
 
-        val message = if (enoughDetail) {
-            "Vertical chart details detected - needs candle verification"
-        } else {
-            "Insufficient vertical details"
+        val message = when {
+            groups < 3 ->
+                "Too few candle-like details"
+
+            averageWidth < 2 ->
+                "Possible chart zoomed too far out"
+
+            averageWidth > 35 ->
+                "Possible chart zoomed too far in"
+
+            else ->
+                "Candle-like details detected - verification needed"
         }
 
         return ZoomResult(
