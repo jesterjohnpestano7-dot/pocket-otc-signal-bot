@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.core.app.ActivityCompat
 import android.graphics.Color
 import android.view.ViewGroup
 import android.widget.Button
@@ -50,18 +49,20 @@ class MainActivity : Activity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)if (Build.VERSION.SDK_INT >= 33) {
-    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-        != PackageManager.PERMISSION_GRANTED
-    ) {
-        requestPermissions(
-            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-            2001
-        )
-    }
-        }
+    super.onCreate(savedInstanceState)
 
-        val scrollView = ScrollView(this)
+    if (Build.VERSION.SDK_INT >= 33) {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                2001
+            )
+        }
+    }
+
+    val scrollView = ScrollView(this)
         scrollView.setBackgroundColor(backgroundColor)
 
         val layout = LinearLayout(this).apply {
