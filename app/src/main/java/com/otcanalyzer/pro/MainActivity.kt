@@ -3,6 +3,10 @@ package com.otcanalyzer.pro
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color
 import android.view.ViewGroup
@@ -21,9 +25,12 @@ class MainActivity : Activity() {
 
     private lateinit var timeframeText: TextView
     private lateinit var expiryText: TextView
+    private lateinit var statusText: TextView
 
     private var selectedTimeframe = "1 Minute"
     private var selectedExpiry = "5 Minutes"
+
+    private val requestCode = 1001
 
     private val timeframes = arrayOf(
         "5 Seconds", "10 Seconds", "15 Seconds",
@@ -58,18 +65,26 @@ class MainActivity : Activity() {
 
         addSpace(layout, 24)
 
-        addCard(layout, "ANALYZER STATUS", "Waiting for chart connection")
+        statusText = addCard(
+            layout,
+            "ANALYZER STATUS",
+            "Waiting for chart connection"
+        )
 
         addSpace(layout, 12)
 
         timeframeText = addCard(
-            layout, "SELECTED TIMEFRAME", selectedTimeframe
+            layout,
+            "SELECTED TIMEFRAME",
+            selectedTimeframe
         )
 
         addSpace(layout, 12)
 
         expiryText = addCard(
-            layout, "SELECTED EXPIRY", selectedExpiry
+            layout,
+            "SELECTED EXPIRY",
+            selectedExpiry
         )
 
         addSpace(layout, 12)
@@ -79,7 +94,11 @@ class MainActivity : Activity() {
         addSpace(layout, 24)
 
         addButton(layout, "START CHART ANALYSIS") {
-            showMessage("Chart analysis will be implemented in the next stage.")
+            requestScreenCapture()
+        }
+
+        addButton(layout, "STOP SCREEN CAPTURE") {
+            stopScreenCapture()
         }
 
         addButton(layout, "SELECT TIMEFRAME") {
@@ -105,18 +124,85 @@ class MainActivity : Activity() {
         }
 
         addButton(layout, "SIGNAL HISTORY") {
-            showMessage("Signal history will be implemented in a later stage.")
+            showMessage("Signal history is coming in a later stage.")
         }
 
         addSpace(layout, 24)
 
-        addText(layout, "OTC Analyzer Pro v1.1", 12f, Color.LTGRAY)
+        addText(layout, "OTC Analyzer Pro v1.2", 12f, Color.LTGRAY)
+
         addText(
             layout,
             "Signal-only application. Manual trading only.",
             12f,
             Color.LTGRAY
         )
+    }
+
+    private fun requestScreenCapture() {
+        val manager = getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
+
+        val captureIntent = manager.createScreenCaptureIntent()
+
+        startActivityForResult(captureIntent, requestCode)
+    }
+
+    @Deprecated("Use of startActivityForResult for screen capture")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode != this.requestCode) return
+
+        if (resultCode == RESULT_OK && data != null) {
+
+            val serviceIntent = Intent(
+                this,
+                ChartCaptureService::class.java
+            ).apply {
+                putExtra(
+                    ChartCaptureService.EXTRA_RESULT_CODE,
+                    resultCode
+                )
+
+                putExtra(
+                    ChartCaptureService.EXTRA_RESULT_DATA,
+                    data
+                )
+            }
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent)
+                } else {
+                    startService(serviceIntent)
+                }
+
+                statusText.text = "Screen capture starting"
+
+            } catch (e: Exception) {
+                statusText.text = "Screen capture failed"
+                showMessage("Could not start screen capture: ${e.message}")
+            }
+
+        } else {
+            statusText.text = "Screen capture permission denied"
+            showMessage("Screen capture was cancelled.")
+        }
+    }
+
+    private fun stopScreenCapture() {
+        stopService(
+            Intent(this, ChartCaptureService::class.java)
+        )
+
+        statusText.text = "Screen capture stopped"
+        showMessage("Screen capture stopped.")
     }
 
     private fun addText(
@@ -131,6 +217,7 @@ class MainActivity : Activity() {
             setTextColor(color)
             setPadding(0, dp(6), 0, dp(6))
         }
+
         parent.addView(text)
         return text
     }
@@ -147,7 +234,10 @@ class MainActivity : Activity() {
         }
 
         addText(card, heading, 12f, Color.LTGRAY)
-        val valueText = addText(card, value, 19f, whiteColor)
+
+        val valueText = addText(
+            card, value, 19f, whiteColor
+        )
 
         parent.addView(
             card,
@@ -200,11 +290,19 @@ class MainActivity : Activity() {
     }
 
     private fun showMessage(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_LONG
+        ).show()
     }
 
-    private fun addSpace(parent: LinearLayout, height: Int) {
+    private fun addSpace(
+        parent: LinearLayout,
+        height: Int
+    ) {
         val space = TextView(this)
+
         parent.addView(
             space,
             LinearLayout.LayoutParams(1, dp(height))
@@ -212,6 +310,8 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+        return (
+            value * resources.displayMetrics.density
+        ).toInt()
     }
 }
