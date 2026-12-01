@@ -2,9 +2,9 @@
 package com.otcanalyzer.pro
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
@@ -18,6 +18,26 @@ class MainActivity : Activity() {
     private val cardColor = Color.rgb(30, 41, 59)
     private val greenColor = Color.rgb(34, 197, 94)
     private val whiteColor = Color.WHITE
+
+    private lateinit var timeframeText: TextView
+    private lateinit var expiryText: TextView
+
+    private var selectedTimeframe = "1 Minute"
+    private var selectedExpiry = "5 Minutes"
+
+    private val timeframes = arrayOf(
+        "5 Seconds", "10 Seconds", "15 Seconds",
+        "30 Seconds", "1 Minute", "2 Minutes",
+        "5 Minutes", "15 Minutes", "30 Minutes",
+        "1 Hour"
+    )
+
+    private val expiries = arrayOf(
+        "15 Seconds", "30 Seconds", "1 Minute",
+        "2 Minutes", "3 Minutes", "5 Minutes",
+        "10 Minutes", "15 Minutes", "30 Minutes",
+        "1 Hour"
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,11 +62,15 @@ class MainActivity : Activity() {
 
         addSpace(layout, 12)
 
-        addCard(layout, "SELECTED TIMEFRAME", "1 Minute")
+        timeframeText = addCard(
+            layout, "SELECTED TIMEFRAME", selectedTimeframe
+        )
 
         addSpace(layout, 12)
 
-        addCard(layout, "SELECTED EXPIRY", "5 Minutes")
+        expiryText = addCard(
+            layout, "SELECTED EXPIRY", selectedExpiry
+        )
 
         addSpace(layout, 12)
 
@@ -54,20 +78,39 @@ class MainActivity : Activity() {
 
         addSpace(layout, 24)
 
-        addButton(layout, "START CHART ANALYSIS")
-        addButton(layout, "SELECT TIMEFRAME")
-        addButton(layout, "SELECT EXPIRY")
-        addButton(layout, "SIGNAL HISTORY")
+        addButton(layout, "START CHART ANALYSIS") {
+            showMessage("Chart analysis will be implemented in the next stage.")
+        }
+
+        addButton(layout, "SELECT TIMEFRAME") {
+            showSelectionDialog(
+                "Select Candle Timeframe",
+                timeframes,
+                selectedTimeframe
+            ) { choice ->
+                selectedTimeframe = choice
+                timeframeText.text = choice
+            }
+        }
+
+        addButton(layout, "SELECT EXPIRY") {
+            showSelectionDialog(
+                "Select Trade Expiry",
+                expiries,
+                selectedExpiry
+            ) { choice ->
+                selectedExpiry = choice
+                expiryText.text = choice
+            }
+        }
+
+        addButton(layout, "SIGNAL HISTORY") {
+            showMessage("Signal history will be implemented in a later stage.")
+        }
 
         addSpace(layout, 24)
 
-        addText(
-            layout,
-            "OTC Analyzer Pro v1.0",
-            12f,
-            Color.LTGRAY
-        )
-
+        addText(layout, "OTC Analyzer Pro v1.1", 12f, Color.LTGRAY)
         addText(
             layout,
             "Signal-only application. Manual trading only.",
@@ -81,22 +124,22 @@ class MainActivity : Activity() {
         value: String,
         size: Float,
         color: Int
-    ) {
+    ): TextView {
         val text = TextView(this).apply {
             text = value
             textSize = size
             setTextColor(color)
             setPadding(0, dp(6), 0, dp(6))
         }
-
         parent.addView(text)
+        return text
     }
 
     private fun addCard(
         parent: LinearLayout,
         heading: String,
         value: String
-    ) {
+    ): TextView {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -104,7 +147,7 @@ class MainActivity : Activity() {
         }
 
         addText(card, heading, 12f, Color.LTGRAY)
-        addText(card, value, 19f, whiteColor)
+        val valueText = addText(card, value, 19f, whiteColor)
 
         parent.addView(
             card,
@@ -113,21 +156,18 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+
+        return valueText
     }
 
     private fun addButton(
         parent: LinearLayout,
-        label: String
+        label: String,
+        action: () -> Unit
     ) {
         val button = Button(this).apply {
             text = label
-            setOnClickListener {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Feature coming soon!",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+            setOnClickListener { action() }
         }
 
         parent.addView(
@@ -141,18 +181,33 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun addSpace(
-        parent: LinearLayout,
-        height: Int
+    private fun showSelectionDialog(
+        title: String,
+        options: Array<String>,
+        current: String,
+        onSelected: (String) -> Unit
     ) {
-        val space = TextView(this)
+        val checked = options.indexOf(current)
 
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(options, checked) { dialog, which ->
+                onSelected(options[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showMessage(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun addSpace(parent: LinearLayout, height: Int) {
+        val space = TextView(this)
         parent.addView(
             space,
-            LinearLayout.LayoutParams(
-                1,
-                dp(height)
-            )
+            LinearLayout.LayoutParams(1, dp(height))
         )
     }
 
