@@ -211,27 +211,32 @@ object FloatingAnalyzerOverlay {
 
     fun hide() {
 
-        try {
-            panel?.let {
-                windowManager?.removeView(it)
-            }
+    val oldButton = miniButton
+    val oldPanel = panel
 
-            miniButton?.let {
-                windowManager?.removeView(it)
-            }
+    miniButton = null
+    panel = null
+    overlayParams = null
 
-        } catch (e: Exception) {
+    try {
+        oldButton?.let {
+            windowManager?.removeViewImmediate(it)
         }
-
-        panel = null
-        miniButton = null
-        overlayParams = null
-
-        qualityText = null
-        zoomText = null
-        scaleText = null
-        candleText = null
+    } catch (e: Exception) {
     }
+
+    try {
+        oldPanel?.let {
+            windowManager?.removeViewImmediate(it)
+        }
+    } catch (e: Exception) {
+    }
+
+    qualityText = null
+    zoomText = null
+    scaleText = null
+    candleText = null
+}
 
     private fun createText(
         context: Context,
