@@ -59,6 +59,37 @@ object FloatingAnalyzerOverlay {
             x = 20
             y = 120
         }
+        var initialX = 0
+var initialY = 0
+var initialTouchX = 0f
+var initialTouchY = 0f
+
+layout.setOnTouchListener { _, event ->
+
+    when (event.action) {
+
+        android.view.MotionEvent.ACTION_DOWN -> {
+            initialX = params.x
+            initialY = params.y
+            initialTouchX = event.rawX
+            initialTouchY = event.rawY
+            true
+        }
+
+        android.view.MotionEvent.ACTION_MOVE -> {
+            params.x = initialX +
+                (event.rawX - initialTouchX).toInt()
+
+            params.y = initialY +
+                (event.rawY - initialTouchY).toInt()
+
+            windowManager?.updateViewLayout(layout, params)
+            true
+        }
+
+        else -> true
+    }
+}
 
         try {
             windowManager?.addView(layout, params)
