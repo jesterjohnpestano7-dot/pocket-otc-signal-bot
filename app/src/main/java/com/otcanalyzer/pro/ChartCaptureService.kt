@@ -106,7 +106,7 @@ class ChartCaptureService : Service() {
             }
 
             startCapture()
-
+FloatingAnalyzerOverlay.show(this)
             updateNotification("Screen capture active. Checking image quality...")
 
         } catch (e: Exception) {
@@ -240,6 +240,11 @@ val scaleResult = VerticalScaleDetector.analyze(bitmap)
 } else {
     "Image quality failed: ${result.message}"
             }
+            FloatingAnalyzerOverlay.update(
+    if (result.isReadable) "OK" else result.message,
+    zoomResult.message,
+    scaleResult.message
+)
             updateNotification(message)
 
         } catch (e: Exception) {
@@ -297,7 +302,7 @@ val scaleResult = VerticalScaleDetector.analyze(bitmap)
         }
     }
 
-    override fun onDestroy() {
+    override fun onDestroy() {FloatingAnalyzerOverlay.hide()
 
         imageReader?.setOnImageAvailableListener(
             null,
