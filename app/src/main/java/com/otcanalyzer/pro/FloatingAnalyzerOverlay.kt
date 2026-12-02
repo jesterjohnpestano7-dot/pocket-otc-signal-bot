@@ -69,13 +69,17 @@ object FloatingAnalyzerOverlay {
     }
 
     fun update(
-        quality: String,
-        zoom: String,
-        scale: String
-    ) {
+    quality: String,
+    zoom: String,
+    scale: String
+) {
+    android.os.Handler(
+        android.os.Looper.getMainLooper()
+    ).post {
         qualityText?.text = "Quality: $quality"
         zoomText?.text = "Zoom: $zoom"
         scaleText?.text = "Scale: $scale"
+    }
     }
 
     fun hide() {
