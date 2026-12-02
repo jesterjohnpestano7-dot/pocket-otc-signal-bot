@@ -102,7 +102,12 @@ object CandleColorDetector {
             var maxY = 0
 
             var pixelCount = 0
-
+val directions = arrayOf(
+    intArrayOf(0, -1),
+    intArrayOf(0, 1),
+    intArrayOf(-1, 0),
+    intArrayOf(1, 0)
+)
             while (head < tail) {
 
                 val current = queue[head++]
@@ -117,12 +122,13 @@ object CandleColorDetector {
                 minY = minOf(minY, currentY)
                 maxY = maxOf(maxY, currentY)
 
-                for (dy in -1..1) {
-                    for (dx in -1..1) {
+                
 
-                        if (dx == 0 && dy == 0) {
-                            continue
-                        }
+for (direction in directions) {
+    val dy = direction[1]
+    val dx = direction[0]
+
+                        
 
                         val nx = currentX + dx
                         val ny = currentY + dy
