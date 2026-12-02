@@ -40,8 +40,8 @@ object CandleColorDetector {
             return failed("Image too small")
         }
 
-        val startX = bitmap.width / 10
-        val endX = bitmap.width * 9 / 10
+        val startX = bitmap.width / 20
+        val endX = bitmap.width * 19 / 20
         val startY = bitmap.height / 4
         val endY = bitmap.height * 3 / 4
 
