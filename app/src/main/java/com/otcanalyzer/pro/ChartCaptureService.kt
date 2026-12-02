@@ -234,8 +234,9 @@ class ChartCaptureService : Service() {
 
             val result = ChartQualityDetector.analyze(bitmap)
 val zoomResult = ChartZoomDetector.analyze(bitmap)
+val scaleResult = VerticalScaleDetector.analyze(bitmap)
             val message = if (result.isReadable) {
-    "Quality OK | Detail test: ${zoomResult.message}"
+    "Quality OK | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
 } else {
     "Image quality failed: ${result.message}"
             }
