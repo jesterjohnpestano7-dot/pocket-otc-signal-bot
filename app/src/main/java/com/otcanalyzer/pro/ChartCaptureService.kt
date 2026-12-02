@@ -327,7 +327,9 @@ FloatingAnalyzerOverlay.update(
         }
     }
 
-    override fun onDestroy() {FloatingAnalyzerOverlay.hide()
+    override fun onDestroy() {
+    android.util.Log.d("OTC_ANALYZER", "Service onDestroy called")
+    FloatingAnalyzerOverlay.hide()
 
         imageReader?.setOnImageAvailableListener(
             null,
