@@ -244,7 +244,8 @@ val candleResult = CandleColorDetector.analyze(bitmap)
             FloatingAnalyzerOverlay.update(
     if (result.isReadable) "OK" else result.message,
     zoomResult.message,
-    scaleResult.message
+    scaleResult.message,
+    "Green: ${candleResult.candidates.count { it.color == "GREEN" }} | Red: ${candleResult.candidates.count { it.color == "RED" }}"
 )
             updateNotification(message)
 
