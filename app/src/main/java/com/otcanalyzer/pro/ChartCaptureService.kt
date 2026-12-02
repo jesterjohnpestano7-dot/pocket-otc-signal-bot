@@ -256,8 +256,13 @@ val averageHeight =
         0
     }
 
+val leftEdgeCount =
+    candleResult.candidates.count {
+        it.left <= bitmap.width / 20 + 2
+    }
+
 val candleSummary =
-    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight}"
+    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount"
 
 FloatingAnalyzerOverlay.update(
     if (result.isReadable) "OK" else result.message,
