@@ -144,7 +144,7 @@ for (direction in directions) {
 
                         val neighbor = ny * regionWidth + nx
 
-                        if (
+                                                if (
                             !visited[neighbor] &&
                             colors[neighbor].toInt() == color
                         ) {
@@ -153,7 +153,6 @@ for (direction in directions) {
                         }
                     }
                 }
-            }
 
             val width = maxX - minX + 1
             val height = maxY - minY + 1
