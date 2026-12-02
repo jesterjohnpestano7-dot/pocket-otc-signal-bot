@@ -22,15 +22,6 @@ object CandleColorDetector {
         val message: String
     )
 
-    private data class ColumnData(
-        var greenCount: Int = 0,
-        var redCount: Int = 0,
-        var greenTop: Int = Int.MAX_VALUE,
-        var greenBottom: Int = -1,
-        var redTop: Int = Int.MAX_VALUE,
-        var redBottom: Int = -1
-    )
-
     fun analyze(bitmap: Bitmap): DetectionResult {
 
         if (bitmap.isRecycled ||
@@ -45,24 +36,29 @@ object CandleColorDetector {
         val startY = bitmap.height / 4
         val endY = bitmap.height * 3 / 4
 
-        val step = 1
-        val columns = ArrayList<ColumnData>()
+        val regionWidth = endX - startX
+        val regionHeight = endY - startY
+        val totalPixels = regionWidth * regionHeight
 
-        var x = startX
+        val colors = ByteArray(totalPixels)
+        val visited = BooleanArray(totalPixels)
+        val queue = IntArray(totalPixels)
 
-        while (x < endX) {
+        // Step 1: Identify green and red pixels.
 
-            val column = ColumnData()
+        for (y in 0 until regionHeight) {
+            for (x in 0 until regionWidth) {
 
-            var y = startY
-
-            while (y < endY) {
-
-                val pixel = bitmap.getPixel(x, y)
+                val pixel = bitmap.getPixel(
+                    startX + x,
+                    startY + y
+                )
 
                 val r = (pixel shr 16) and 0xFF
                 val g = (pixel shr 8) and 0xFF
                 val b = pixel and 0xFF
+
+                val index = y * regionWidth + x
 
                 val isGreen =
                     g > 70 &&
@@ -75,41 +71,108 @@ object CandleColorDetector {
                     r > b * 1.10
 
                 if (isGreen) {
-                    column.greenCount++
-                    column.greenTop = minOf(column.greenTop, y)
-                    column.greenBottom = maxOf(column.greenBottom, y)
+                    colors[index] = 1
+                } else if (isRed) {
+                    colors[index] = 2
                 }
-
-                if (isRed) {
-                    column.redCount++
-                    column.redTop = minOf(column.redTop, y)
-                    column.redBottom = maxOf(column.redBottom, y)
-                }
-
-                y += step
             }
-
-            columns.add(column)
-            x += step
         }
+
+        // Step 2: Find connected pixel groups.
 
         val candidates = ArrayList<CandleCandidate>()
 
-        detectGroups(
-            columns,
-            startX,
-            step,
-            true,
-            candidates
-        )
+        for (start in 0 until totalPixels) {
 
-        detectGroups(
-            columns,
-            startX,
-            step,
-            false,
-            candidates
-        )
+            val color = colors[start].toInt()
+
+            if (color == 0 || visited[start]) {
+                continue
+            }
+
+            var head = 0
+            var tail = 0
+
+            queue[tail++] = start
+            visited[start] = true
+
+            var minX = regionWidth
+            var maxX = 0
+            var minY = regionHeight
+            var maxY = 0
+
+            var pixelCount = 0
+
+            while (head < tail) {
+
+                val current = queue[head++]
+
+                val currentX = current % regionWidth
+                val currentY = current / regionWidth
+
+                pixelCount++
+
+                minX = minOf(minX, currentX)
+                maxX = maxOf(maxX, currentX)
+                minY = minOf(minY, currentY)
+                maxY = maxOf(maxY, currentY)
+
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+
+                        if (dx == 0 && dy == 0) {
+                            continue
+                        }
+
+                        val nx = currentX + dx
+                        val ny = currentY + dy
+
+                        if (
+                            nx < 0 ||
+                            nx >= regionWidth ||
+                            ny < 0 ||
+                            ny >= regionHeight
+                        ) {
+                            continue
+                        }
+
+                        val neighbor = ny * regionWidth + nx
+
+                        if (
+                            !visited[neighbor] &&
+                            colors[neighbor].toInt() == color
+                        ) {
+                            visited[neighbor] = true
+                            queue[tail++] = neighbor
+                        }
+                    }
+                }
+            }
+
+            val width = maxX - minX + 1
+            val height = maxY - minY + 1
+
+            // Step 3: Filter tiny colored groups.
+
+            if (
+                pixelCount >= 6 &&
+                width >= 2 &&
+                height >= 4
+            ) {
+
+                candidates.add(
+                    CandleCandidate(
+                        color = if (color == 1) "GREEN" else "RED",
+                        left = startX + minX,
+                        right = startX + maxX,
+                        top = startY + minY,
+                        bottom = startY + maxY,
+                        width = width,
+                        height = height
+                    )
+                )
+            }
+        }
 
         val greenCount =
             candidates.count { it.color == "GREEN" }
@@ -117,104 +180,12 @@ object CandleColorDetector {
         val redCount =
             candidates.count { it.color == "RED" }
 
-        val message = when {
-            candidates.isEmpty() ->
-                "No candle candidates detected"
-
-            else ->
-                "Possible groups: ${candidates.size}"
-        }
-
         return DetectionResult(
             candidates = candidates,
             greenCount = greenCount,
             redCount = redCount,
-            message = message
+            message = "2D groups detected: ${candidates.size}"
         )
-    }
-
-    private fun detectGroups(
-        columns: List<ColumnData>,
-        startX: Int,
-        step: Int,
-        green: Boolean,
-        output: MutableList<CandleCandidate>
-    ) {
-
-        var groupStart = -1
-        var groupEnd = -1
-
-        var top = Int.MAX_VALUE
-        var bottom = -1
-
-        var totalPixels = 0
-
-        fun finishGroup() {
-
-            if (groupStart < 0) return
-
-            val width =
-                (groupEnd - groupStart) * step + 1
-
-            val height =
-                if (bottom >= top) bottom - top + 1 else 0
-
-            if (totalPixels >= 3 && width >= 3 && height >= 4) {
-
-                output.add(
-                    CandleCandidate(
-                        color = if (green) "GREEN" else "RED",
-                        left = startX + groupStart * step,
-                        right = startX + groupEnd * step,
-                        top = top,
-                        bottom = bottom,
-                        width = width,
-                        height = height
-                    )
-                )
-            }
-
-            groupStart = -1
-            groupEnd = -1
-            top = Int.MAX_VALUE
-            bottom = -1
-            totalPixels = 0
-        }
-
-        for (i in columns.indices) {
-
-            val column = columns[i]
-
-            val count =
-                if (green) column.greenCount else column.redCount
-
-            val columnTop =
-                if (green) column.greenTop else column.redTop
-
-            val columnBottom =
-                if (green) column.greenBottom else column.redBottom
-
-            if (count >= 2) {
-
-                if (groupStart < 0) {
-                    groupStart = i
-                }
-
-                groupEnd = i
-                totalPixels += count
-
-                top = minOf(top, columnTop)
-                bottom = maxOf(bottom, columnBottom)
-
-            } else if (
-                groupStart >= 0 &&
-                i - groupEnd > 1
-            ) {
-                finishGroup()
-            }
-        }
-
-        finishGroup()
     }
 
     private fun failed(message: String): DetectionResult {
