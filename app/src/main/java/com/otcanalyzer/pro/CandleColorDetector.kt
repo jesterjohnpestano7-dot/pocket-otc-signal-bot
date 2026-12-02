@@ -16,11 +16,14 @@ object CandleColorDetector {
     )
 
     data class DetectionResult(
-        val candidates: List<CandleCandidate>,
-        val greenCount: Int,
-        val redCount: Int,
-        val message: String
-    )
+    val candidates: List<CandleCandidate>,
+    val greenCount: Int,
+    val redCount: Int,
+    val message: String,
+    val chartWidth: Int = 0,
+    val candleRegionWidth: Int = 0,
+    val occupiedWidthPercent: Int = 0
+)
 
     fun analyze(bitmap: Bitmap): DetectionResult {
 
@@ -32,9 +35,13 @@ object CandleColorDetector {
         }
 
         val startX = bitmap.width / 20
-        val endX = bitmap.width * 19 / 20
-        val startY = bitmap.height / 4
-        val endY = bitmap.height * 3 / 4
+val endX = bitmap.width * 19 / 20
+
+val startY = bitmap.height / 4
+val endY = bitmap.height * 3 / 4
+
+val chartWidth = endX - startX
+val chartHeight = endY - startY
 
         val regionWidth = endX - startX
         val regionHeight = endY - startY
@@ -81,6 +88,8 @@ object CandleColorDetector {
         // Step 2: Find connected pixel groups.
 
         val candidates = ArrayList<CandleCandidate>()
+        var leftmostCandle = endX
+var rightmostCandle = startX
 
         for (start in 0 until totalPixels) {
 
@@ -160,12 +169,15 @@ for (direction in directions) {
             // Step 3: Filter tiny colored groups.
 
             if (
-                pixelCount >= 6 &&
-                width >= 2 &&
-                height >= 4
-            ) {
+    pixelCount >= 6 &&
+    width >= 2 &&
+    height >= 4
+) {
 
-                candidates.add(
+    leftmostCandle = minOf(leftmostCandle, startX + minX)
+    rightmostCandle = maxOf(rightmostCandle, startX + maxX)
+
+    candidates.add(
                     CandleCandidate(
                         color = if (color == 1) "GREEN" else "RED",
                         left = startX + minX,
@@ -178,7 +190,19 @@ for (direction in directions) {
                 )
             }
         }
+val candleRegionWidth =
+    if (candidates.isNotEmpty()) {
+        rightmostCandle - leftmostCandle + 1
+    } else {
+        0
+    }
 
+val occupiedWidthPercent =
+    if (chartWidth > 0) {
+        (candleRegionWidth * 100) / chartWidth
+    } else {
+        0
+    }
         val greenCount =
             candidates.count { it.color == "GREEN" }
 
@@ -186,11 +210,14 @@ for (direction in directions) {
             candidates.count { it.color == "RED" }
 
         return DetectionResult(
-            candidates = candidates,
-            greenCount = greenCount,
-            redCount = redCount,
-            message = "2D groups detected: ${candidates.size}"
-        )
+    candidates = candidates,
+    greenCount = greenCount,
+    redCount = redCount,
+    message = "2D groups detected: ${candidates.size}",
+    chartWidth = chartWidth,
+    candleRegionWidth = candleRegionWidth,
+    occupiedWidthPercent = occupiedWidthPercent
+)
     }
 
     private fun failed(message: String): DetectionResult {
