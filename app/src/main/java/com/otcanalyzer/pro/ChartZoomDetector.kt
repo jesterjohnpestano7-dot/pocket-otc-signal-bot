@@ -113,21 +113,18 @@ object ChartZoomDetector {
         val averageWidth =
             totalWidth.toDouble() / groups
 
-        val enoughDetail = groups >= 3
+        val enoughDetail = groups >= 3 && averageWidth >= 18 && averageWidth <= 45
 
         val message = when {
-            groups < 3 ->
-                "Too few candle-like details"
+    averageWidth < 18 ->
+        "Zoom too far out"
 
-            averageWidth < 2 ->
-                "Possible chart zoomed too far out"
+    averageWidth > 45 ->
+        "Zoom too far in"
 
-            averageWidth > 35 ->
-                "Possible chart zoomed too far in"
-
-            else ->
-                "Candle-like details detected - verification needed"
-        }
+    else ->
+        "Zoom acceptable"
+}
 
         return ZoomResult(
             hasEnoughVerticalDetail = enoughDetail,
