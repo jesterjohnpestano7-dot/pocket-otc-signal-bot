@@ -155,43 +155,69 @@ windowManager?.addView(button, params)
         }
     }
 
-    private fun attachDrag(
-        view: View,
-        params: WindowManager.LayoutParams
-    ) {
+    
+private fun attachDrag(
+    view: View,
+    params: WindowManager.LayoutParams
+) {
+    var initialX = 0
+    var initialY = 0
+    var initialTouchX = 0f
+    var initialTouchY = 0f
+    var isDragging = false
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
+    val touchThreshold = 10
 
-        view.setOnTouchListener { _, event ->
+    view.setOnTouchListener { _, event ->
 
-            when (event.action) {
+        when (event.action) {
 
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
+            MotionEvent.ACTION_DOWN -> {
+                initialX = params.x
+                initialY = params.y
+                initialTouchX = event.rawX
+                initialTouchY = event.rawY
+                isDragging = false
+                true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val deltaX = event.rawX - initialTouchX
+                val deltaY = event.rawY - initialTouchY
+
+                if (
+                    kotlin.math.abs(deltaX) > touchThreshold ||
+                    kotlin.math.abs(deltaY) > touchThreshold
+                ) {
+                    isDragging = true
                 }
 
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX +
-                        (event.rawX - initialTouchX).toInt()
-
-                    params.y = initialY +
-                        (event.rawY - initialTouchY).toInt()
+                if (isDragging) {
+                    params.x = initialX + deltaX.toInt()
+                    params.y = initialY + deltaY.toInt()
 
                     windowManager?.updateViewLayout(view, params)
-                    true
                 }
 
-                else -> false
+                true
             }
+
+            MotionEvent.ACTION_UP -> {
+    if (!isDragging) {
+        view.performClick()
+    }
+    isDragging = false
+    true
+}
+            MotionEvent.ACTION_CANCEL -> {
+                true
+            }
+
+            else -> false
         }
     }
+}
+
 
     fun update(
         quality: String,
