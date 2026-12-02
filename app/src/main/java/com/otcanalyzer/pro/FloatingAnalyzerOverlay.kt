@@ -188,7 +188,7 @@ windowManager?.addView(button, params)
                     true
                 }
 
-                else -> true
+                else -> false
             }
         }
     }
