@@ -41,15 +41,14 @@ val startY = bitmap.height / 4
 val endY = bitmap.height * 3 / 4
 
 val chartWidth = endX - startX
-val chartHeight = endY - startY
+
 
         val regionWidth = endX - startX
         val regionHeight = endY - startY
         val totalPixels = regionWidth * regionHeight
 
         val colors = ByteArray(totalPixels)
-        val visited = BooleanArray(totalPixels)
-        val queue = IntArray(totalPixels)
+        
 
         // Step 1: Identify green and red pixels.
 
@@ -85,124 +84,99 @@ val chartHeight = endY - startY
             }
         }
 
-        // Step 2: Find connected pixel groups.
+        // Step 2: Group colored pixels by horizontal candle columns.
 
-        val candidates = ArrayList<CandleCandidate>()
-        var leftmostCandle = endX
-var rightmostCandle = startX
+        val columnColors = ByteArray(regionWidth)
+        
 
-        for (start in 0 until totalPixels) {
+        for (x in 0 until regionWidth) {
+            var greenPixels = 0
+            var redPixels = 0
 
-            val color = colors[start].toInt()
+            for (y in 0 until regionHeight) {
+                val index = y * regionWidth + x
 
-            if (color == 0 || visited[start]) {
+                if (colors[index].toInt() == 1) {
+                    greenPixels++
+                } else if (colors[index].toInt() == 2) {
+                    redPixels++
+                }
+            }
+
+            if (greenPixels >= redPixels && greenPixels >= 3) {
+                columnColors[x] = 1
+                
+            } else if (redPixels > greenPixels && redPixels >= 3) {
+                columnColors[x] = 2
+                
+            }
+        }
+
+        val candidates = mutableListOf<CandleCandidate>()
+
+        var x = 0
+
+        while (x < regionWidth) {
+            val color = columnColors[x]
+
+            if (color == 0.toByte()) {
+                x++
                 continue
             }
 
-            var head = 0
-            var tail = 0
+            val groupStart = x
+            var groupEnd = x
 
-            queue[tail++] = start
-            visited[start] = true
+            while (
+                groupEnd + 1 < regionWidth &&
+                columnColors[groupEnd + 1] == color
+            ) {
+                groupEnd++
+            }
 
-            var minX = regionWidth
-            var maxX = 0
             var minY = regionHeight
-            var maxY = 0
-
+            var maxY = -1
             var pixelCount = 0
-val directions = arrayOf(
-    intArrayOf(0, -1),
-    intArrayOf(0, 1),
-    intArrayOf(-1, 0),
-    intArrayOf(1, 0)
-)
-            while (head < tail) {
 
-                val current = queue[head++]
+            for (groupX in groupStart..groupEnd) {
+                for (y in 0 until regionHeight) {
+                    val index = y * regionWidth + groupX
 
-                val currentX = current % regionWidth
-                val currentY = current / regionWidth
-
-                pixelCount++
-
-                minX = minOf(minX, currentX)
-                maxX = maxOf(maxX, currentX)
-                minY = minOf(minY, currentY)
-                maxY = maxOf(maxY, currentY)
-
-                
-
-for (direction in directions) {
-    val dy = direction[1]
-    val dx = direction[0]
-
-                        
-
-                        val nx = currentX + dx
-                        val ny = currentY + dy
-
-                        if (
-                            nx < 0 ||
-                            nx >= regionWidth ||
-                            ny < 0 ||
-                            ny >= regionHeight
-                        ) {
-                            continue
-                        }
-
-                        val neighbor = ny * regionWidth + nx
-
-                                                if (
-                            !visited[neighbor] &&
-                            colors[neighbor].toInt() == color
-                        ) {
-                            visited[neighbor] = true
-                            queue[tail++] = neighbor
-                        }
+                    if (colors[index] == color) {
+                        minY = minOf(minY, y)
+                        maxY = maxOf(maxY, y)
+                        pixelCount++
                     }
                 }
+            }
 
-            val width = maxX - minX + 1
-            val height = maxY - minY + 1
-
-            // Step 3: Filter tiny colored groups.
-
-            if (
-    pixelCount >= 6 &&
-    width >= 2 &&
-    height >= 4
-) {
-
-    leftmostCandle = minOf(leftmostCandle, startX + minX)
-    rightmostCandle = maxOf(rightmostCandle, startX + maxX)
-
-    candidates.add(
+            if (maxY >= minY && pixelCount >= 4) {
+                candidates.add(
                     CandleCandidate(
-                        color = if (color == 1) "GREEN" else "RED",
-                        left = startX + minX,
-                        right = startX + maxX,
+                        color = if (color == 1.toByte()) "GREEN" else "RED",
+                        left = startX + groupStart,
+                        right = startX + groupEnd,
                         top = startY + minY,
                         bottom = startY + maxY,
-                        width = width,
-                        height = height
+                        width = groupEnd - groupStart + 1,
+                        height = maxY - minY + 1
                     )
                 )
             }
-        }
-val candleRegionWidth =
-    if (candidates.isNotEmpty()) {
-        rightmostCandle - leftmostCandle + 1
-    } else {
-        0
-    }
 
-val occupiedWidthPercent =
-    if (chartWidth > 0) {
-        (candleRegionWidth * 100) / chartWidth
-    } else {
-        0
-    }
+            x = groupEnd + 1
+        }
+
+        val candleRegionWidth = candidates.sumOf { it.width }
+
+        val occupiedWidthPercent =
+            if (chartWidth > 0) {
+                (candleRegionWidth * 100 / chartWidth).coerceIn(0, 100)
+            } else {
+                0
+            }
+
+
         val greenCount =
             candidates.count { it.color == "GREEN" }
 
@@ -213,7 +187,7 @@ val occupiedWidthPercent =
     candidates = candidates,
     greenCount = greenCount,
     redCount = redCount,
-    message = "2D groups detected: ${candidates.size}",
+    message = "Horizontal color groups detected: ${candidates.size}",
     chartWidth = chartWidth,
     candleRegionWidth = candleRegionWidth,
     occupiedWidthPercent = occupiedWidthPercent
