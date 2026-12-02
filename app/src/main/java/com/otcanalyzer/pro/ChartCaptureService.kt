@@ -358,3 +358,4 @@ FloatingAnalyzerOverlay.update(
 override fun onBind(intent: Intent?): IBinder? {
     return null
 }
+}
