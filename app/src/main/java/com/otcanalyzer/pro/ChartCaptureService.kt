@@ -350,7 +350,11 @@ FloatingAnalyzerOverlay.update(
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onTaskRemoved(rootIntent: Intent?) {
+    stopSelf()
+    super.onTaskRemoved(rootIntent)
+}
+
+override fun onBind(intent: Intent?): IBinder? {
+    return null
 }
