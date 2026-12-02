@@ -17,6 +17,7 @@ object FloatingAnalyzerOverlay {
     private var qualityText: TextView? = null
     private var zoomText: TextView? = null
     private var scaleText: TextView? = null
+    private var candleText: TextView? = null
 
     fun show(context: Context) {
 
@@ -41,11 +42,13 @@ object FloatingAnalyzerOverlay {
         qualityText = createText(context, "Quality: Waiting...")
         zoomText = createText(context, "Zoom: Waiting...")
         scaleText = createText(context, "Scale: Waiting...")
+        candleText = createText(context, "Candles: Waiting...")
 
         layout.addView(title)
         layout.addView(qualityText)
         layout.addView(zoomText)
         layout.addView(scaleText)
+        layout.addView(candleText)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -99,10 +102,11 @@ layout.setOnTouchListener { _, event ->
         }
     }
 
-    fun update(
+fun update(
     quality: String,
     zoom: String,
-    scale: String
+    scale: String,
+    candles: String
 ) {
     android.os.Handler(
         android.os.Looper.getMainLooper()
@@ -110,6 +114,7 @@ layout.setOnTouchListener { _, event ->
         qualityText?.text = "Quality: $quality"
         zoomText?.text = "Zoom: $zoom"
         scaleText?.text = "Scale: $scale"
+        candleText?.text = "Candles: $candles"
     }
     }
 
@@ -125,6 +130,7 @@ layout.setOnTouchListener { _, event ->
         qualityText = null
         zoomText = null
         scaleText = null
+        candleText = null
     }
 
     private fun createText(
