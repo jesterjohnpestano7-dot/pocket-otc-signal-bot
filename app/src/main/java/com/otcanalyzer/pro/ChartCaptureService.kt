@@ -235,6 +235,7 @@ FloatingAnalyzerOverlay.show(this)
             val result = ChartQualityDetector.analyze(bitmap)
 val zoomResult = ChartZoomDetector.analyze(bitmap)
 val scaleResult = VerticalScaleDetector.analyze(bitmap)
+val candleResult = CandleColorDetector.analyze(bitmap)
             val message = if (result.isReadable) {
     "Quality OK | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
 } else {
