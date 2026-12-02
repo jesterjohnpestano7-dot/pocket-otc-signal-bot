@@ -262,8 +262,7 @@ val leftEdgeCount =
     }
 
 val candleSummary =
-    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount"
-
+    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}%"
 FloatingAnalyzerOverlay.update(
     if (result.isReadable) "OK" else result.message,
     zoomResult.message,
