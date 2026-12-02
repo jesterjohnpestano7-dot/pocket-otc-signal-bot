@@ -4,7 +4,10 @@ package com.otcanalyzer.pro
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -13,6 +16,8 @@ object FloatingAnalyzerOverlay {
 
     private var windowManager: WindowManager? = null
     private var panel: LinearLayout? = null
+    private var miniButton: TextView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
 
     private var qualityText: TextView? = null
     private var zoomText: TextView? = null
@@ -33,18 +38,40 @@ object FloatingAnalyzerOverlay {
             setBackgroundColor(Color.rgb(30, 30, 30))
         }
 
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val title = TextView(context).apply {
             text = "OTC ANALYZER PRO"
             setTextColor(Color.WHITE)
             textSize = 14f
         }
 
+        val minimizeButton = TextView(context).apply {
+            text = "−"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(14, 0, 14, 0)
+            setOnClickListener {
+                minimize(context)
+            }
+        }
+
+        header.addView(
+            title,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(minimizeButton)
+
         qualityText = createText(context, "Quality: Waiting...")
         zoomText = createText(context, "Zoom: Waiting...")
         scaleText = createText(context, "Scale: Waiting...")
         candleText = createText(context, "Candles: Waiting...")
 
-        layout.addView(title)
+        layout.addView(header)
         layout.addView(qualityText)
         layout.addView(zoomText)
         layout.addView(scaleText)
@@ -62,71 +89,144 @@ object FloatingAnalyzerOverlay {
             x = 20
             y = 120
         }
-        var initialX = 0
-var initialY = 0
-var initialTouchX = 0f
-var initialTouchY = 0f
 
-layout.setOnTouchListener { _, event ->
+        overlayParams = params
+        panel = layout
 
-    when (event.action) {
-
-        android.view.MotionEvent.ACTION_DOWN -> {
-            initialX = params.x
-            initialY = params.y
-            initialTouchX = event.rawX
-            initialTouchY = event.rawY
-            true
-        }
-
-        android.view.MotionEvent.ACTION_MOVE -> {
-            params.x = initialX +
-                (event.rawX - initialTouchX).toInt()
-
-            params.y = initialY +
-                (event.rawY - initialTouchY).toInt()
-
-            windowManager?.updateViewLayout(layout, params)
-            true
-        }
-
-        else -> true
-    }
-}
+        attachDrag(layout, params)
 
         try {
             windowManager?.addView(layout, params)
-            panel = layout
         } catch (e: Exception) {
             panel = null
+            overlayParams = null
         }
     }
 
-fun update(
-    quality: String,
-    zoom: String,
-    scale: String,
-    candles: String
-) {
-    android.os.Handler(
-        android.os.Looper.getMainLooper()
-    ).post {
-        qualityText?.text = "Quality: $quality"
-        zoomText?.text = "Zoom: $zoom"
-        scaleText?.text = "Scale: $scale"
-        candleText?.text = "Candles: $candles"
+    private fun minimize(context: Context) {
+
+        val currentPanel = panel ?: return
+        val params = overlayParams ?: return
+
+        try {
+            windowManager?.removeView(currentPanel)
+
+            val button = TextView(context).apply {
+                text = "OTC"
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(30, 100, 180))
+                }
+                setOnClickListener {
+                    expand()
+                }
+            }
+
+            params.width = 60
+            params.height = 60
+
+            miniButton = button
+            windowManager?.addView(button, params)
+
+        } catch (e: Exception) {
+            miniButton = null
+        }
     }
+
+    private fun expand() {
+
+        val button = miniButton ?: return
+        val currentPanel = panel ?: return
+        val params = overlayParams ?: return
+
+        try {
+            windowManager?.removeView(button)
+
+            params.width = WindowManager.LayoutParams.WRAP_CONTENT
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT
+
+            windowManager?.addView(currentPanel, params)
+            miniButton = null
+
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun attachDrag(
+        view: View,
+        params: WindowManager.LayoutParams
+    ) {
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+
+        view.setOnTouchListener { _, event ->
+
+            when (event.action) {
+
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = initialX +
+                        (event.rawX - initialTouchX).toInt()
+
+                    params.y = initialY +
+                        (event.rawY - initialTouchY).toInt()
+
+                    windowManager?.updateViewLayout(view, params)
+                    true
+                }
+
+                else -> true
+            }
+        }
+    }
+
+    fun update(
+        quality: String,
+        zoom: String,
+        scale: String,
+        candles: String
+    ) {
+        android.os.Handler(
+            android.os.Looper.getMainLooper()
+        ).post {
+            qualityText?.text = "Quality: $quality"
+            zoomText?.text = "Zoom: $zoom"
+            scaleText?.text = "Scale: $scale"
+            candleText?.text = "Candles: $candles"
+        }
     }
 
     fun hide() {
+
         try {
             panel?.let {
                 windowManager?.removeView(it)
             }
-        } catch (_: Exception) {
+
+            miniButton?.let {
+                windowManager?.removeView(it)
+            }
+
+        } catch (e: Exception) {
         }
 
         panel = null
+        miniButton = null
+        overlayParams = null
+
         qualityText = null
         zoomText = null
         scaleText = null
