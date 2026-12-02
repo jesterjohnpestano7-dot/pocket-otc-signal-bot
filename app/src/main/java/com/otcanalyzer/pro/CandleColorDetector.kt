@@ -2,8 +2,6 @@
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
-import kotlin.math.max
-import kotlin.math.min
 
 object CandleColorDetector {
 
@@ -19,7 +17,18 @@ object CandleColorDetector {
 
     data class DetectionResult(
         val candidates: List<CandleCandidate>,
+        val greenCount: Int,
+        val redCount: Int,
         val message: String
+    )
+
+    private data class ColumnData(
+        var greenCount: Int = 0,
+        var redCount: Int = 0,
+        var greenTop: Int = Int.MAX_VALUE,
+        var greenBottom: Int = -1,
+        var redTop: Int = Int.MAX_VALUE,
+        var redBottom: Int = -1
     )
 
     fun analyze(bitmap: Bitmap): DetectionResult {
@@ -28,10 +37,7 @@ object CandleColorDetector {
             bitmap.width < 100 ||
             bitmap.height < 100
         ) {
-            return DetectionResult(
-                emptyList(),
-                "Image too small"
-            )
+            return failed("Image too small")
         }
 
         val startX = bitmap.width / 10
@@ -40,21 +46,13 @@ object CandleColorDetector {
         val endY = bitmap.height * 3 / 4
 
         val step = 2
-
-        val candidates = ArrayList<CandleCandidate>()
+        val columns = ArrayList<ColumnData>()
 
         var x = startX
 
         while (x < endX) {
 
-            var greenCount = 0
-            var redCount = 0
-
-            var greenTop = endY
-            var greenBottom = startY
-
-            var redTop = endY
-            var redBottom = startY
+            val column = ColumnData()
 
             var y = startY
 
@@ -77,59 +75,153 @@ object CandleColorDetector {
                     r > b * 1.10
 
                 if (isGreen) {
-                    greenCount++
-                    greenTop = min(greenTop, y)
-                    greenBottom = max(greenBottom, y)
+                    column.greenCount++
+                    column.greenTop = minOf(column.greenTop, y)
+                    column.greenBottom = maxOf(column.greenBottom, y)
                 }
 
                 if (isRed) {
-                    redCount++
-                    redTop = min(redTop, y)
-                    redBottom = max(redBottom, y)
+                    column.redCount++
+                    column.redTop = minOf(column.redTop, y)
+                    column.redBottom = maxOf(column.redBottom, y)
                 }
 
                 y += step
             }
 
-            if (greenCount >= 3) {
-                candidates.add(
-                    CandleCandidate(
-                        color = "GREEN",
-                        left = x,
-                        right = x,
-                        top = greenTop,
-                        bottom = greenBottom,
-                        width = 1,
-                        height = greenBottom - greenTop + 1
-                    )
-                )
-            }
-
-            if (redCount >= 3) {
-                candidates.add(
-                    CandleCandidate(
-                        color = "RED",
-                        left = x,
-                        right = x,
-                        top = redTop,
-                        bottom = redBottom,
-                        width = 1,
-                        height = redBottom - redTop + 1
-                    )
-                )
-            }
-
+            columns.add(column)
             x += step
         }
 
-        val message = if (candidates.isEmpty()) {
-            "No colored candle candidates detected"
-        } else {
-            "${candidates.size} colored column candidates detected"
+        val candidates = ArrayList<CandleCandidate>()
+
+        detectGroups(
+            columns,
+            startX,
+            step,
+            true,
+            candidates
+        )
+
+        detectGroups(
+            columns,
+            startX,
+            step,
+            false,
+            candidates
+        )
+
+        val greenCount =
+            candidates.count { it.color == "GREEN" }
+
+        val redCount =
+            candidates.count { it.color == "RED" }
+
+        val message = when {
+            candidates.isEmpty() ->
+                "No candle candidates detected"
+
+            else ->
+                "Possible groups: ${candidates.size}"
         }
 
         return DetectionResult(
             candidates = candidates,
+            greenCount = greenCount,
+            redCount = redCount,
+            message = message
+        )
+    }
+
+    private fun detectGroups(
+        columns: List<ColumnData>,
+        startX: Int,
+        step: Int,
+        green: Boolean,
+        output: MutableList<CandleCandidate>
+    ) {
+
+        var groupStart = -1
+        var groupEnd = -1
+
+        var top = Int.MAX_VALUE
+        var bottom = -1
+
+        var totalPixels = 0
+
+        fun finishGroup() {
+
+            if (groupStart < 0) return
+
+            val width =
+                (groupEnd - groupStart) * step + 1
+
+            val height =
+                if (bottom >= top) bottom - top + 1 else 0
+
+            if (totalPixels >= 3 && width >= 3 && height >= 4) {
+
+                output.add(
+                    CandleCandidate(
+                        color = if (green) "GREEN" else "RED",
+                        left = startX + groupStart * step,
+                        right = startX + groupEnd * step,
+                        top = top,
+                        bottom = bottom,
+                        width = width,
+                        height = height
+                    )
+                )
+            }
+
+            groupStart = -1
+            groupEnd = -1
+            top = Int.MAX_VALUE
+            bottom = -1
+            totalPixels = 0
+        }
+
+        for (i in columns.indices) {
+
+            val column = columns[i]
+
+            val count =
+                if (green) column.greenCount else column.redCount
+
+            val columnTop =
+                if (green) column.greenTop else column.redTop
+
+            val columnBottom =
+                if (green) column.greenBottom else column.redBottom
+
+            if (count >= 2) {
+
+                if (groupStart < 0) {
+                    groupStart = i
+                }
+
+                groupEnd = i
+                totalPixels += count
+
+                top = minOf(top, columnTop)
+                bottom = maxOf(bottom, columnBottom)
+
+            } else if (
+                groupStart >= 0 &&
+                i - groupEnd > 1
+            ) {
+                finishGroup()
+            }
+        }
+
+        finishGroup()
+    }
+
+    private fun failed(message: String): DetectionResult {
+        return DetectionResult(
+            candidates = emptyList(),
+            greenCount = 0,
+            redCount = 0,
             message = message
         )
     }
