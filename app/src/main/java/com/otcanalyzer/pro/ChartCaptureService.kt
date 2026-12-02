@@ -241,12 +241,31 @@ val candleResult = CandleColorDetector.analyze(bitmap)
 } else {
     "Image quality failed: ${result.message}"
             }
-            FloatingAnalyzerOverlay.update(
+            
+val averageWidth =
+    if (candleResult.candidates.isNotEmpty()) {
+        candleResult.candidates.map { it.width }.average().toInt()
+    } else {
+        0
+    }
+
+val averageHeight =
+    if (candleResult.candidates.isNotEmpty()) {
+        candleResult.candidates.map { it.height }.average().toInt()
+    } else {
+        0
+    }
+
+val candleSummary =
+    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight}"
+
+FloatingAnalyzerOverlay.update(
     if (result.isReadable) "OK" else result.message,
     zoomResult.message,
     scaleResult.message,
-    "Green: ${candleResult.candidates.count { it.color == "GREEN" }} | Red: ${candleResult.candidates.count { it.color == "RED" }}"
+    candleSummary
 )
+
             updateNotification(message)
 
         } catch (e: Exception) {
