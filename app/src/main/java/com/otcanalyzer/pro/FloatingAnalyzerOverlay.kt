@@ -129,8 +129,8 @@ object FloatingAnalyzerOverlay {
             params.height = 60
 
             miniButton = button
-            windowManager?.addView(button, params)
-
+attachDrag(button, params)
+windowManager?.addView(button, params)
         } catch (e: Exception) {
             miniButton = null
         }
