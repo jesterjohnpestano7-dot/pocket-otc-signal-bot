@@ -45,7 +45,7 @@ object CandleColorDetector {
         val startY = bitmap.height / 4
         val endY = bitmap.height * 3 / 4
 
-        val step = 2
+        val step = 1
         val columns = ArrayList<ColumnData>()
 
         var x = startX
