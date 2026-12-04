@@ -34,6 +34,8 @@ class ChartCaptureService : Service() {
 
     private var notificationManager: NotificationManager? = null
     private var lastAnalysisTime = 0L
+@Volatile
+private var analyzeRequested = false
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -107,7 +109,13 @@ class ChartCaptureService : Service() {
 
             startCapture()
 FloatingAnalyzerOverlay.show(this)
-            updateNotification("Screen capture active. Checking image quality...")
+
+FloatingAnalyzerOverlay.setAnalyzeAction {
+    analyzeRequested = true
+    updateNotification("Analysis requested. Waiting for fresh chart frame...")
+}
+
+updateNotification("Screen capture active. Waiting for analysis...")
 
         } catch (e: Exception) {
             updateNotification("Capture error: ${e.message}")
@@ -329,7 +337,8 @@ FloatingAnalyzerOverlay.update(
 
     override fun onDestroy() {
     android.util.Log.d("OTC_ANALYZER", "Service onDestroy called")
-    FloatingAnalyzerOverlay.hide()
+    FloatingAnalyzerOverlay.setAnalyzeAction(null)
+FloatingAnalyzerOverlay.hide()
 
         imageReader?.setOnImageAvailableListener(
             null,
