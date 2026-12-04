@@ -291,11 +291,12 @@ if (analyzeRequested) {
         "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}% | $regionSummary"
 
     FloatingAnalyzerOverlay.update(
-        if (result.isReadable) "OK" else result.message,
-        zoomResult.message,
-        scaleResult.message,
-        candleSummary
-    )
+    if (result.isReadable) "OK" else result.message,
+    zoomResult.message,
+    scaleResult.message,
+    candleSummary,
+    regionSummary
+)
 
    updateNotification(message)
 
@@ -327,11 +328,12 @@ previousGeometry = geometry
     else -> "Chart geometry stable"
 }
 
-    FloatingAnalyzerOverlay.update(
+        FloatingAnalyzerOverlay.update(
         "Monitoring",
         status,
         "Full analysis: press ANALYZE",
-        "Activity: ${geometry.horizontalActivity} | Spacing estimate: ${geometry.estimatedColumnSpacing}"
+        "Activity: ${geometry.horizontalActivity} | Spacing estimate: ${geometry.estimatedColumnSpacing}",
+        "Waiting for full analysis"
     )
 
     updateNotification(status)
