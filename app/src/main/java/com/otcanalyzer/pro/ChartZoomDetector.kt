@@ -22,96 +22,36 @@ object ChartZoomDetector {
             return failed("Image too small")
         }
 
-        val startX = bitmap.width / 10
-        val endX = bitmap.width * 9 / 10
-        val startY = bitmap.height / 4
-        val endY = bitmap.height * 3 / 4
+        // Reuse the same candle candidates as the
+        // CandleColorDetector.
 
-        val activeColumns = ArrayList<Int>()
+        val candleResult = CandleColorDetector.analyze(bitmap)
 
-        var x = startX
+        val candidates = candleResult.candidates
 
-        while (x < endX) {
-
-            var coloredPixels = 0
-            var y = startY
-
-            while (y < endY) {
-
-                val pixel = bitmap.getPixel(x, y)
-
-                val red = (pixel shr 16) and 0xFF
-                val green = (pixel shr 8) and 0xFF
-                val blue = pixel and 0xFF
-
-                val isGreen =
-                    green > red * 1.15 &&
-                    green > blue * 1.10 &&
-                    green > 70
-
-                val isRed =
-                    red > green * 1.15 &&
-                    red > blue * 1.10 &&
-                    red > 70
-
-                if (isGreen || isRed) {
-                    coloredPixels++
-                }
-
-                y += 2
-            }
-
-            if (coloredPixels >= 2) {
-                activeColumns.add(x)
-            }
-
-            x += 2
+        if (candidates.isEmpty()) {
+            return failed("No candle candidates detected")
         }
 
-        if (activeColumns.isEmpty()) {
-            return failed("No candle-like details detected")
-        }
+        // Measure the average width of detected candidates.
 
-        val groupWidths = ArrayList<Int>()
+        val averageWidth = candidates
+            .map { it.width }
+            .average()
 
-        var groupStart = activeColumns[0]
-        var previousX = activeColumns[0]
-
-        val maximumGap = 8
-
-        for (i in 1 until activeColumns.size) {
-
-            val currentX = activeColumns[i]
-
-            if (currentX - previousX > maximumGap) {
-
-                groupWidths.add(previousX - groupStart + 2)
-
-                groupStart = currentX
-            }
-
-            previousX = currentX
-        }
-
-        groupWidths.add(previousX - groupStart + 2)
-
-        val averageWidth =
-            groupWidths.average()
-
-        val enoughDetail =
-            groupWidths.size >= 3
+        val enoughDetails = candidates.size >= 3
 
         val message = when {
-            !enoughDetail ->
+            !enoughDetails ->
                 "Insufficient candle details"
 
             else ->
-                "Candle details detected - zoom not calibrated"
+                "Candle candidates detected - zoom not calibrated"
         }
 
         return ZoomResult(
-            hasEnoughVerticalDetail = enoughDetail,
-            detectedColumns = groupWidths.size,
+            hasEnoughVerticalDetail = enoughDetails,
+            detectedColumns = candidates.size,
             averageColumnWidth = averageWidth,
             message = message
         )
