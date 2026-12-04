@@ -33,9 +33,13 @@ class ChartCaptureService : Service() {
     private var captureHandler: Handler? = null
 
     private var notificationManager: NotificationManager? = null
-    private var lastAnalysisTime = 0L
+private var lastAnalysisTime = 0L
+
 @Volatile
 private var analyzeRequested = false
+
+private var previousGeometry: ChartGeometryMonitor.GeometrySnapshot? = null
+private var lastGeometryCheckTime = 0L
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
