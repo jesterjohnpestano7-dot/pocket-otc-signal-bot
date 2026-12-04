@@ -122,4 +122,89 @@ object ChartRegionDetector {
 
         return activity
     }
+    fun analyze(bitmap: Bitmap): ChartRegion {
+
+        if (bitmap.width < 100 || bitmap.height < 100) {
+            return ChartRegion(
+                false, 0, 0, 0, 0,
+                0, 0, 0f,
+                "Screenshot is too small"
+            )
+        }
+
+        val horizontal = scanHorizontalActivity(
+            bitmap, 0, bitmap.height
+        )
+
+        val maxHorizontal = horizontal.maxOrNull() ?: 0
+        val horizontalThreshold =
+            maxOf(1, (maxHorizontal * 0.15f).toInt())
+
+        val activeColumns = horizontal.indices.filter {
+            horizontal[it] >= horizontalThreshold
+        }
+
+        val vertical = scanVerticalActivity(
+            bitmap, 0, bitmap.width
+        )
+
+        val maxVertical = vertical.maxOrNull() ?: 0
+        val verticalThreshold =
+            maxOf(1, (maxVertical * 0.15f).toInt())
+
+        val activeRows = vertical.indices.filter {
+            vertical[it] >= verticalThreshold
+        }
+
+        if (activeColumns.isEmpty() || activeRows.isEmpty()) {
+            return ChartRegion(
+                false, 0, 0, 0, 0,
+                0, 0, 0f,
+                "No chart-colored activity detected"
+            )
+        }
+
+        val left = activeColumns.first() * SCAN_STEP
+        val right = (
+            activeColumns.last() * SCAN_STEP + SCAN_STEP
+        ).coerceAtMost(bitmap.width)
+
+        val top = activeRows.first() * SCAN_STEP
+        val bottom = (
+            activeRows.last() * SCAN_STEP + SCAN_STEP
+        ).coerceAtMost(bitmap.height)
+
+        val width = right - left
+        val height = bottom - top
+
+        val candlePixels = countCandlePixels(
+            bitmap, left, top, right, bottom
+        )
+
+        val isValid =
+            width >= bitmap.width * 0.25f &&
+            height >= bitmap.height * 0.20f &&
+            candlePixels >= 10
+
+        val confidence = (
+            candlePixels.toFloat() /
+            ((width * height) / (SCAN_STEP * SCAN_STEP)).coerceAtLeast(1)
+        ).coerceIn(0f, 1f)
+
+        return ChartRegion(
+            isValid,
+            left,
+            top,
+            right,
+            bottom,
+            width,
+            height,
+            confidence,
+            if (isValid) {
+                "Possible chart region detected"
+            } else {
+                "Chart region not reliable yet"
+            }
+        )
+    }
 }
