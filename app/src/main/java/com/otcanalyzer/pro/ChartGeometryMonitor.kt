@@ -103,7 +103,36 @@ object ChartGeometryMonitor {
             message = "Geometry activity detected"
         )
     }
+fun hasChanged(
+    previous: GeometrySnapshot,
+    current: GeometrySnapshot
+): Boolean {
 
+    if (!previous.isValid || !current.isValid) {
+        return true
+    }
+
+    val activityChanged =
+        abs(previous.horizontalActivity - current.horizontalActivity)
+
+    val spacingChanged =
+        abs(previous.estimatedColumnSpacing - current.estimatedColumnSpacing)
+
+    val activityThreshold =
+        maxOf(3, previous.horizontalActivity / 5)
+
+    val spacingThreshold = 8
+
+    val boundaryChanged =
+    abs(previous.chartLeft - current.chartLeft) > 5 ||
+    abs(previous.chartRight - current.chartRight) > 5 ||
+    abs(previous.chartTop - current.chartTop) > 5 ||
+    abs(previous.chartBottom - current.chartBottom) > 5
+
+return activityChanged > activityThreshold ||
+    spacingChanged > spacingThreshold ||
+    boundaryChanged
+}
     private fun failed(message: String): GeometrySnapshot {
         return GeometrySnapshot(
             isValid = false,
