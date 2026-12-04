@@ -23,6 +23,7 @@ object FloatingAnalyzerOverlay {
     private var zoomText: TextView? = null
     private var scaleText: TextView? = null
     private var candleText: TextView? = null
+private var regionText: TextView? = null
 private var analyzeAction: (() -> Unit)? = null
 
     fun show(context: Context) {
@@ -71,12 +72,14 @@ private var analyzeAction: (() -> Unit)? = null
         zoomText = createText(context, "Zoom: Waiting...")
         scaleText = createText(context, "Scale: Waiting...")
         candleText = createText(context, "Candles: Waiting...")
+regionText = createText(context, "Region: Waiting...")
 
         layout.addView(header)
         layout.addView(qualityText)
         layout.addView(zoomText)
         layout.addView(scaleText)
         layout.addView(candleText)
+layout.addView(regionText)
 val analyzeButton = TextView(context).apply {
     text = "ANALYZE"
     textSize = 14f
@@ -239,11 +242,13 @@ private fun attachDrag(
    fun setAnalyzeAction(action: (() -> Unit)?) {
     analyzeAction = action
 }
- fun update(
+ 
+    fun update(
         quality: String,
         zoom: String,
         scale: String,
-        candles: String
+        candles: String,
+        region: String
     ) {
         android.os.Handler(
             android.os.Looper.getMainLooper()
@@ -252,8 +257,10 @@ private fun attachDrag(
             zoomText?.text = "Zoom: $zoom"
             scaleText?.text = "Scale: $scale"
             candleText?.text = "Candles: $candles"
+            regionText?.text = "Region: $region"
         }
     }
+
 
     fun hide() {
 
@@ -282,6 +289,7 @@ private fun attachDrag(
     zoomText = null
     scaleText = null
     candleText = null
+regionText = null
 }
 
     private fun createText(
