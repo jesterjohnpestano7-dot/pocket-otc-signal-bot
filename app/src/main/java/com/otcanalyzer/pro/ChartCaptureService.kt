@@ -254,11 +254,12 @@ if (analyzeRequested) {
     val zoomResult = ChartZoomDetector.analyze(currentBitmap)
     val scaleResult = VerticalScaleDetector.analyze(currentBitmap)
     val candleResult = CandleColorDetector.analyze(currentBitmap)
+    val regionResult = ChartRegionDetector.analyze(currentBitmap)
 
-    val message = if (result.isReadable) {
-        "Quality OK | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
+        val message = if (result.isReadable) {
+        "Quality OK | Region: ${regionResult.message} | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
     } else {
-        "Image quality failed: ${result.message}"
+        "Image quality failed: ${result.message} | Region: ${regionResult.message}"
     }
 
     val averageWidth =
@@ -280,8 +281,14 @@ if (analyzeRequested) {
             it.left <= currentBitmap.width / 20 + 2
         }
 
+        val regionSummary = if (regionResult.isValid) {
+        "Region:${regionResult.left},${regionResult.top}-${regionResult.right},${regionResult.bottom}"
+    } else {
+        regionResult.message
+    }
+
     val candleSummary =
-        "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}%"
+        "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}% | $regionSummary"
 
     FloatingAnalyzerOverlay.update(
         if (result.isReadable) "OK" else result.message,
