@@ -23,6 +23,7 @@ object FloatingAnalyzerOverlay {
     private var zoomText: TextView? = null
     private var scaleText: TextView? = null
     private var candleText: TextView? = null
+private var analyzeAction: (() -> Unit)? = null
 
     fun show(context: Context) {
 
@@ -76,6 +77,22 @@ object FloatingAnalyzerOverlay {
         layout.addView(zoomText)
         layout.addView(scaleText)
         layout.addView(candleText)
+val analyzeButton = TextView(context).apply {
+    text = "ANALYZE"
+    textSize = 14f
+    setTextColor(Color.WHITE)
+    gravity = Gravity.CENTER
+    setPadding(20, 14, 20, 14)
+    background = GradientDrawable().apply {
+        setColor(Color.rgb(30, 100, 180))
+        cornerRadius = 12f
+    }
+    setOnClickListener {
+        analyzeAction?.invoke()
+    }
+}
+
+layout.addView(analyzeButton)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -219,7 +236,10 @@ private fun attachDrag(
 }
 
 
-    fun update(
+   fun setAnalyzeAction(action: (() -> Unit)?) {
+    analyzeAction = action
+}
+ fun update(
         quality: String,
         zoom: String,
         scale: String,
