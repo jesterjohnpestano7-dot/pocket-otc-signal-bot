@@ -116,6 +116,15 @@ FloatingAnalyzerOverlay.show(this)
 
 FloatingAnalyzerOverlay.setAnalyzeAction {
     analyzeRequested = true
+
+    FloatingAnalyzerOverlay.update(
+        "BUTTON PRESSED",
+        "Click received",
+        "Waiting for chart frame...",
+        "Analysis queued",
+        "Request received"
+    )
+
     updateNotification("Analysis requested. Waiting for fresh chart frame...")
 }
 
