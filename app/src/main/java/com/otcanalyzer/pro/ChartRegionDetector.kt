@@ -94,4 +94,32 @@ object ChartRegionDetector {
 
         return activity
     }
+
+    private fun scanVerticalActivity(
+        bitmap: Bitmap,
+        startX: Int,
+        endX: Int
+    ): List<Int> {
+
+        val activity = mutableListOf<Int>()
+
+        val safeStartX = startX.coerceIn(0, bitmap.width)
+        val safeEndX = endX.coerceIn(0, bitmap.width)
+
+        for (y in 0 until bitmap.height step SCAN_STEP) {
+
+            var count = 0
+
+            for (x in safeStartX until safeEndX step SCAN_STEP) {
+
+                if (isCandleColor(bitmap.getPixel(x, y))) {
+                    count++
+                }
+            }
+
+            activity.add(count)
+        }
+
+        return activity
+    }
 }
