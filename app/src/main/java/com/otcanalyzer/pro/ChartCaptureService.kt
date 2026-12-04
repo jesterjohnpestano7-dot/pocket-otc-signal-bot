@@ -204,11 +204,11 @@ updateNotification("Screen capture active. Waiting for analysis...")
 
             val now = System.currentTimeMillis()
 
-            if (now - lastAnalysisTime < 1000) {
-                return
-            }
+            if (!analyzeRequested && now - lastAnalysisTime < 1000) {
+    return
+}
 
-            lastAnalysisTime = now
+lastAnalysisTime = now
 
             val plane = image.planes[0]
             val buffer = plane.buffer
@@ -247,7 +247,7 @@ updateNotification("Screen capture active. Waiting for analysis...")
 
 if (analyzeRequested) {
 
-    analyzeRequested = false
+    
 
     val result = ChartQualityDetector.analyze(currentBitmap)
     val zoomResult = ChartZoomDetector.analyze(currentBitmap)
@@ -289,7 +289,9 @@ if (analyzeRequested) {
         candleSummary
     )
 
-    updateNotification(message)
+   updateNotification(message)
+
+analyzeRequested = false
 
 } else {
 
