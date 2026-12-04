@@ -11,6 +11,10 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object FloatingAnalyzerOverlay {
 
@@ -114,19 +118,55 @@ val historyButton = TextView(context).apply {
         cornerRadius = 12f
     }
 
-    setOnClickListener {
-        val records = AnalysisLogger.readLatest(context, 10)
+    
+setOnClickListener {
+    val records = AnalysisLogger.readLatest(context, 10)
 
-        historyText?.apply {
-            text = if (records.isEmpty()) {
-                "No saved analyses found."
-            } else {
-                records.joinToString("\n\n")
-            }
+    val formatter = SimpleDateFormat(
+        "dd MMM yyyy, hh:mm:ss a",
+        Locale.getDefault()
+    )
 
-            visibility = View.VISIBLE
+    historyText?.apply {
+        text = if (records.isEmpty()) {
+            "No saved analyses found."
+        } else {
+            records.mapIndexed { index, record ->
+
+                try {
+                    val item = JSONObject(record)
+
+                    val timestamp = item.optLong("timestamp", 0L)
+
+                    val date = if (timestamp > 0L) {
+                        formatter.format(Date(timestamp))
+                    } else {
+                        "Unknown time"
+                    }
+
+                    buildString {
+                        append("ANALYSIS #${records.size - index}\n")
+                        append("Date: $date\n")
+                        append("Quality: ${item.optString("quality")}\n")
+                        append("Timeframe: ${item.optString("timeframe")}\n")
+                        append("Expiry: ${item.optString("expiry")}\n")
+                        append("Candles: ${item.optString("candles")}\n")
+                        append("OCR: ${item.optString("ocr")}\n")
+                        append("Processing: ${item.optLong("processingMs")} ms\n")
+                        append("Status: ${item.optString("status")}")
+                    }
+
+                } catch (e: Exception) {
+                    "Unable to read this analysis record."
+                }
+
+            }.joinToString("\n\n--------------------\n\n")
         }
+
+        visibility = View.VISIBLE
     }
+}
+
 }
 
 layout.addView(historyButton)
