@@ -145,14 +145,29 @@ fun hasChanged(
     val spacingThreshold = 8
 
     val boundaryChanged =
-    abs(previous.chartLeft - current.chartLeft) > 5 ||
-    abs(previous.chartRight - current.chartRight) > 5 ||
-    abs(previous.chartTop - current.chartTop) > 5 ||
-    abs(previous.chartBottom - current.chartBottom) > 5
+        abs(previous.chartLeft - current.chartLeft) > 5 ||
+        abs(previous.chartRight - current.chartRight) > 5 ||
+        abs(previous.chartTop - current.chartTop) > 5 ||
+        abs(previous.chartBottom - current.chartBottom) > 5
 
-return activityChanged > activityThreshold ||
-    spacingChanged > spacingThreshold ||
-    boundaryChanged
+    val previousPositions = previous.activeColumnPositions
+    val currentPositions = current.activeColumnPositions
+
+    val positionChanged =
+        if (
+            previousPositions.isNotEmpty() &&
+            currentPositions.isNotEmpty()
+        ) {
+            abs(previousPositions.first() - currentPositions.first()) > 16 ||
+            abs(previousPositions.last() - currentPositions.last()) > 16
+        } else {
+            true
+        }
+
+    return activityChanged > activityThreshold ||
+        spacingChanged > spacingThreshold ||
+        boundaryChanged ||
+        positionChanged
 }
     private fun failed(message: String): GeometrySnapshot {
         return GeometrySnapshot(
