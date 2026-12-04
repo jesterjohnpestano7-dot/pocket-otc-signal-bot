@@ -66,4 +66,32 @@ object ChartRegionDetector {
 
         return count
     }
+
+    private fun scanHorizontalActivity(
+        bitmap: Bitmap,
+        startY: Int,
+        endY: Int
+    ): List<Int> {
+
+        val activity = mutableListOf<Int>()
+
+        val safeStartY = startY.coerceIn(0, bitmap.height)
+        val safeEndY = endY.coerceIn(0, bitmap.height)
+
+        for (x in 0 until bitmap.width step SCAN_STEP) {
+
+            var count = 0
+
+            for (y in safeStartY until safeEndY step SCAN_STEP) {
+
+                if (isCandleColor(bitmap.getPixel(x, y))) {
+                    count++
+                }
+            }
+
+            activity.add(count)
+        }
+
+        return activity
+    }
 }
