@@ -25,6 +25,7 @@ object FloatingAnalyzerOverlay {
     private var candleText: TextView? = null
 private var regionText: TextView? = null
 private var analyzeAction: (() -> Unit)? = null
+private var historyText: TextView? = null
 
     fun show(context: Context) {
 
@@ -73,6 +74,10 @@ private var analyzeAction: (() -> Unit)? = null
         scaleText = createText(context, "Scale: Waiting...")
         candleText = createText(context, "Candles: Waiting...")
 regionText = createText(context, "Region: Waiting...")
+historyText = createText(context, "No history loaded").apply {
+    visibility = View.GONE
+    maxLines = 12
+}
 
         layout.addView(header)
         layout.addView(qualityText)
@@ -80,6 +85,7 @@ regionText = createText(context, "Region: Waiting...")
         layout.addView(scaleText)
         layout.addView(candleText)
 layout.addView(regionText)
+layout.addView(historyText)
 val analyzeButton = TextView(context).apply {
     text = "ANALYZE"
     textSize = 14f
@@ -96,6 +102,34 @@ val analyzeButton = TextView(context).apply {
 }
 
 layout.addView(analyzeButton)
+val historyButton = TextView(context).apply {
+    text = "HISTORY"
+    textSize = 14f
+    setTextColor(Color.WHITE)
+    gravity = Gravity.CENTER
+    setPadding(20, 14, 20, 14)
+
+    background = GradientDrawable().apply {
+        setColor(Color.rgb(70, 70, 70))
+        cornerRadius = 12f
+    }
+
+    setOnClickListener {
+        val records = AnalysisLogger.readLatest(context, 10)
+
+        historyText?.apply {
+            text = if (records.isEmpty()) {
+                "No saved analyses found."
+            } else {
+                records.joinToString("\n\n")
+            }
+
+            visibility = View.VISIBLE
+        }
+    }
+}
+
+layout.addView(historyButton)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -290,6 +324,7 @@ private fun attachDrag(
     scaleText = null
     candleText = null
 regionText = null
+historyText = null
 }
 
     private fun createText(
