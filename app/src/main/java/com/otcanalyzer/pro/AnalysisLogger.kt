@@ -57,4 +57,28 @@ object AnalysisLogger {
             }
         }
     }
+
+    fun readLatest(
+        context: Context,
+        limit: Int = 20
+    ): List<String> {
+
+        val file = File(
+            context.applicationContext.filesDir,
+            "analysis_history.jsonl"
+        )
+
+        if (!file.exists()) {
+            return emptyList()
+        }
+
+        return try {
+            file.readLines()
+                .filter { it.isNotBlank() }
+                .takeLast(limit)
+                .reversed()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 }
