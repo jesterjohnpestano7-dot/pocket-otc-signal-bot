@@ -1,6 +1,8 @@
+
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
+import kotlin.math.abs
 
 object VerticalScaleDetector {
 
@@ -12,30 +14,33 @@ object VerticalScaleDetector {
 
     fun analyze(bitmap: Bitmap): ScaleResult {
 
-        if (bitmap.isRecycled ||
+        if (
+            bitmap.isRecycled ||
             bitmap.width < 100 ||
             bitmap.height < 100
         ) {
             return failed("Image too small")
         }
 
-        val startX = bitmap.width / 10
-        val endX = bitmap.width * 9 / 10
-        val startY = bitmap.height / 4
-        val endY = bitmap.height * 3 / 4
+        // Focus on the right-side price-scale area.
 
-        var totalChanges = 0
+        val startX = bitmap.width * 82 / 100
+        val endX = bitmap.width * 99 / 100
+
+        // Avoid the top and bottom interface areas.
+
+        val startY = bitmap.height * 15 / 100
+        val endY = bitmap.height * 70 / 100
+
+        var brightPixels = 0
+        var horizontalTransitions = 0
         var totalSamples = 0
 
-        var x = startX
-
-        while (x < endX) {
+        for (y in startY until endY step 2) {
 
             var previousBrightness = -1
 
-            var y = startY
-
-            while (y < endY) {
+            for (x in startX until endX step 2) {
 
                 val pixel = bitmap.getPixel(x, y)
 
@@ -49,40 +54,41 @@ object VerticalScaleDetector {
                     0.114 * blue
                 ).toInt()
 
+                if (brightness > 170) {
+                    brightPixels++
+                }
+
                 if (previousBrightness >= 0) {
 
-                    val difference =
-                        kotlin.math.abs(
-                            brightness - previousBrightness
-                        )
-
-                    if (difference > 25) {
-                        totalChanges++
+                    if (
+                        abs(brightness - previousBrightness) > 35
+                    ) {
+                        horizontalTransitions++
                     }
-
-                    totalSamples++
                 }
 
                 previousBrightness = brightness
-                y += 2
+                totalSamples++
             }
-
-            x += 4
         }
 
-        val detail =
-            if (totalSamples > 0) {
-                totalChanges.toDouble() / totalSamples * 100
-            } else {
-                0.0
-            }
-
-        val readable = detail > 1.0
-
-        val message = if (readable) {
-            "Vertical image details detected"
+        val detail = if (totalSamples > 0) {
+            horizontalTransitions.toDouble() /
+                totalSamples * 100
         } else {
-            "Insufficient vertical details"
+            0.0
+        }
+
+        val readable =
+            brightPixels >= 8 &&
+            detail > 0.5
+
+        val message = when {
+            readable ->
+                "Price-scale visual details detected"
+
+            else ->
+                "Insufficient price-scale visual details"
         }
 
         return ScaleResult(
