@@ -301,15 +301,31 @@ if (analyzeRequested) {
     val candleSummary =
         "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}% | $regionSummary"
 
-    FloatingAnalyzerOverlay.update(
-    if (result.isReadable) "OK" else result.message,
-    zoomResult.message,
-    scaleResult.message,
-    candleSummary,
-    regionSummary
-)
+    PriceAxisOCR.analyze(currentBitmap) { ocrResult ->
 
-   updateNotification(message)
+        val priceSummary = if (ocrResult.labels.isNotEmpty()) {
+            ocrResult.labels.take(6).joinToString(" | ") {
+                "${it.text} (Y:${it.centerY})"
+            }
+        } else {
+            ocrResult.message
+        }
+
+        FloatingAnalyzerOverlay.update(
+            if (result.isReadable) "OK" else result.message,
+            zoomResult.message,
+            scaleResult.message,
+            candleSummary,
+            "OCR: $priceSummary"
+        )
+
+        updateNotification(
+            "Chart analysis | OCR: ${ocrResult.labels.size} price labels"
+        )
+    }
+
+    
+   
 
 analyzeRequested = false
 analysisResultVisible = true
