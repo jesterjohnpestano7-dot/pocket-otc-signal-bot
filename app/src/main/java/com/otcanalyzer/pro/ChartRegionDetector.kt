@@ -3,7 +3,6 @@ package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import kotlin.math.abs
 
 object ChartRegionDetector {
 
@@ -37,5 +36,34 @@ object ChartRegionDetector {
             green > blue * 1.10
 
         return isRed || isGreen
+    }
+
+    private fun countCandlePixels(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ): Int {
+
+        var count = 0
+
+        val startX = left.coerceIn(0, bitmap.width)
+        val endX = right.coerceIn(0, bitmap.width)
+        val startY = top.coerceIn(0, bitmap.height)
+        val endY = bottom.coerceIn(0, bitmap.height)
+
+        for (y in startY until endY step SCAN_STEP) {
+            for (x in startX until endX step SCAN_STEP) {
+
+                val pixel = bitmap.getPixel(x, y)
+
+                if (isCandleColor(pixel)) {
+                    count++
+                }
+            }
+        }
+
+        return count
     }
 }
