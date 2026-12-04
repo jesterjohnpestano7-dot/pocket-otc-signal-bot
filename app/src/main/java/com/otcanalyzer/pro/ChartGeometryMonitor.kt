@@ -1,0 +1,119 @@
+
+package com.otcanalyzer.pro
+
+import android.graphics.Bitmap
+import kotlin.math.abs
+
+object ChartGeometryMonitor {
+
+    data class GeometrySnapshot(
+        val isValid: Boolean,
+        val chartLeft: Int,
+        val chartRight: Int,
+        val chartTop: Int,
+        val chartBottom: Int,
+        val horizontalActivity: Int,
+        val estimatedColumnSpacing: Int,
+        val message: String
+    )
+
+    fun analyze(bitmap: Bitmap): GeometrySnapshot {
+
+        if (
+            bitmap.isRecycled ||
+            bitmap.width < 100 ||
+            bitmap.height < 100
+        ) {
+            return failed("Image too small")
+        }
+
+        val startX = bitmap.width / 20
+        val endX = bitmap.width * 19 / 20
+        val startY = bitmap.height / 4
+        val endY = bitmap.height * 3 / 4
+
+        val stepX = 8
+        val stepY = 8
+
+        val activeColumns = mutableListOf<Int>()
+
+        var x = startX
+
+        while (x < endX) {
+
+            var activity = 0
+            var y = startY
+
+            while (y < endY) {
+
+                val pixel = bitmap.getPixel(x, y)
+
+                val red = (pixel shr 16) and 0xFF
+                val green = (pixel shr 8) and 0xFF
+                val blue = pixel and 0xFF
+
+                val isColored =
+                    (green > red * 1.15 &&
+                     green > blue * 1.10 &&
+                     green > 70) ||
+                    (red > green * 1.15 &&
+                     red > blue * 1.10 &&
+                     red > 70)
+
+                if (isColored) {
+                    activity++
+                }
+
+                y += stepY
+            }
+
+            if (activity >= 2) {
+                activeColumns.add(x)
+            }
+
+            x += stepX
+        }
+
+        if (activeColumns.isEmpty()) {
+            return failed("No chart activity detected")
+        }
+
+        val gaps = activeColumns.zipWithNext { first, second ->
+            second - first
+        }
+
+        val averageSpacing =
+            if (gaps.isNotEmpty()) {
+                gaps.filter { it <= stepX * 3 }
+                    .average()
+                    .takeIf { !it.isNaN() }
+                    ?.toInt() ?: 0
+            } else {
+                0
+            }
+
+        return GeometrySnapshot(
+            isValid = true,
+            chartLeft = startX,
+            chartRight = endX,
+            chartTop = startY,
+            chartBottom = endY,
+            horizontalActivity = activeColumns.size,
+            estimatedColumnSpacing = averageSpacing,
+            message = "Geometry activity detected"
+        )
+    }
+
+    private fun failed(message: String): GeometrySnapshot {
+        return GeometrySnapshot(
+            isValid = false,
+            chartLeft = 0,
+            chartRight = 0,
+            chartTop = 0,
+            chartBottom = 0,
+            horizontalActivity = 0,
+            estimatedColumnSpacing = 0,
+            message = message
+        )
+    }
+}
