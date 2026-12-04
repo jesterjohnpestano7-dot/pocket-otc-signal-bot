@@ -39,7 +39,6 @@ private var lastAnalysisTime = 0L
 private var analyzeRequested = false
 
 private var previousGeometry: ChartGeometryMonitor.GeometrySnapshot? = null
-private var lastGeometryCheckTime = 0L
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -244,45 +243,82 @@ updateNotification("Screen capture active. Waiting for analysis...")
                 image.height
             )
 
-            val result = ChartQualityDetector.analyze(bitmap)
-val zoomResult = ChartZoomDetector.analyze(bitmap)
-val scaleResult = VerticalScaleDetector.analyze(bitmap)
-val candleResult = CandleColorDetector.analyze(bitmap)
-            val message = if (result.isReadable) {
-    "Quality OK | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
+            val currentBitmap = bitmap ?: return
+
+if (analyzeRequested) {
+
+    analyzeRequested = false
+
+    val result = ChartQualityDetector.analyze(currentBitmap)
+    val zoomResult = ChartZoomDetector.analyze(currentBitmap)
+    val scaleResult = VerticalScaleDetector.analyze(currentBitmap)
+    val candleResult = CandleColorDetector.analyze(currentBitmap)
+
+    val message = if (result.isReadable) {
+        "Quality OK | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
+    } else {
+        "Image quality failed: ${result.message}"
+    }
+
+    val averageWidth =
+        if (candleResult.candidates.isNotEmpty()) {
+            candleResult.candidates.map { it.width }.average().toInt()
+        } else {
+            0
+        }
+
+    val averageHeight =
+        if (candleResult.candidates.isNotEmpty()) {
+            candleResult.candidates.map { it.height }.average().toInt()
+        } else {
+            0
+        }
+
+    val leftEdgeCount =
+        candleResult.candidates.count {
+            it.left <= currentBitmap.width / 20 + 2
+        }
+
+    val candleSummary =
+        "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}%"
+
+    FloatingAnalyzerOverlay.update(
+        if (result.isReadable) "OK" else result.message,
+        zoomResult.message,
+        scaleResult.message,
+        candleSummary
+    )
+
+    updateNotification(message)
+
 } else {
-    "Image quality failed: ${result.message}"
-            }
-            
-val averageWidth =
-    if (candleResult.candidates.isNotEmpty()) {
-        candleResult.candidates.map { it.width }.average().toInt()
-    } else {
-        0
+
+    
+
+    val geometry = ChartGeometryMonitor.analyze(currentBitmap)
+
+    val previous = previousGeometry
+
+    val changed = previous != null &&
+        ChartGeometryMonitor.hasChanged(previous, geometry)
+
+    previousGeometry = geometry
+
+    val status = when {
+        !geometry.isValid -> geometry.message
+        changed -> "Chart geometry changed"
+        else -> "Geometry monitoring active"
     }
 
-val averageHeight =
-    if (candleResult.candidates.isNotEmpty()) {
-        candleResult.candidates.map { it.height }.average().toInt()
-    } else {
-        0
-    }
+    FloatingAnalyzerOverlay.update(
+        "Monitoring",
+        status,
+        "Full analysis: press ANALYZE",
+        "Activity: ${geometry.horizontalActivity} | Spacing estimate: ${geometry.estimatedColumnSpacing}"
+    )
 
-val leftEdgeCount =
-    candleResult.candidates.count {
-        it.left <= bitmap.width / 20 + 2
-    }
-
-val candleSummary =
-    "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}%"
-FloatingAnalyzerOverlay.update(
-    if (result.isReadable) "OK" else result.message,
-    zoomResult.message,
-    scaleResult.message,
-    candleSummary
-)
-
-            updateNotification(message)
+    updateNotification(status)
+}
 
         } catch (e: Exception) {
             updateNotification("Image processing error")
