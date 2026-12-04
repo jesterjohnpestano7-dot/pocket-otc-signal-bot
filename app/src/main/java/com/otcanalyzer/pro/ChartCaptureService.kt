@@ -39,6 +39,7 @@ private var lastAnalysisTime = 0L
 private var analyzeRequested = false
 
 private var previousGeometry: ChartGeometryMonitor.GeometrySnapshot? = null
+private var geometryStableFrames = 0
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -301,16 +302,23 @@ analyzeRequested = false
 
     val previous = previousGeometry
 
-    val changed = previous != null &&
-        ChartGeometryMonitor.hasChanged(previous, geometry)
+val changed = previous != null &&
+    ChartGeometryMonitor.hasChanged(previous, geometry)
 
-    previousGeometry = geometry
+if (!geometry.isValid || changed) {
+    geometryStableFrames = 0
+} else {
+    geometryStableFrames++
+}
+
+previousGeometry = geometry
 
     val status = when {
-        !geometry.isValid -> geometry.message
-        changed -> "Chart geometry changed"
-        else -> "Geometry monitoring active"
-    }
+    !geometry.isValid -> geometry.message
+    changed -> "Chart geometry changed"
+    geometryStableFrames < 3 -> "Checking chart stability"
+    else -> "Chart geometry stable"
+}
 
     FloatingAnalyzerOverlay.update(
         "Monitoring",
