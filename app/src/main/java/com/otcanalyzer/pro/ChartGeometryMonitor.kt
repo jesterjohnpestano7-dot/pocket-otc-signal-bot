@@ -79,19 +79,38 @@ object ChartGeometryMonitor {
             return failed("No chart activity detected")
         }
 
-        val gaps = activeColumns.zipWithNext { first, second ->
-            second - first
-        }
+        val groups = mutableListOf<MutableList<Int>>()
 
-        val averageSpacing =
-            if (gaps.isNotEmpty()) {
-                gaps.filter { it <= stepX * 3 }
-                    .average()
-                    .takeIf { !it.isNaN() }
-                    ?.toInt() ?: 0
-            } else {
-                0
-            }
+for (position in activeColumns) {
+
+    if (groups.isEmpty()) {
+        groups.add(mutableListOf(position))
+        continue
+    }
+
+    val currentGroup = groups.last()
+
+    if (position - currentGroup.last() <= stepX * 2) {
+        currentGroup.add(position)
+    } else {
+        groups.add(mutableListOf(position))
+    }
+}
+
+val groupCenters = groups.map { group ->
+    (group.first() + group.last()) / 2
+}
+
+val groupGaps = groupCenters.zipWithNext { first, second ->
+    second - first
+}
+
+val averageSpacing =
+    if (groupGaps.isNotEmpty()) {
+        groupGaps.average().toInt()
+    } else {
+        0
+    }
 
         return GeometrySnapshot(
             isValid = true,
