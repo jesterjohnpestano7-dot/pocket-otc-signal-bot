@@ -1,7 +1,7 @@
+
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
-import kotlin.math.abs
 
 object ChartZoomDetector {
 
@@ -14,7 +14,8 @@ object ChartZoomDetector {
 
     fun analyze(bitmap: Bitmap): ZoomResult {
 
-        if (bitmap.isRecycled ||
+        if (
+            bitmap.isRecycled ||
             bitmap.width < 100 ||
             bitmap.height < 100
         ) {
@@ -26,15 +27,13 @@ object ChartZoomDetector {
         val startY = bitmap.height / 4
         val endY = bitmap.height * 3 / 4
 
-        val candleColumns = ArrayList<Int>()
+        val activeColumns = ArrayList<Int>()
 
         var x = startX
 
         while (x < endX) {
 
             var coloredPixels = 0
-            var verticalPixels = 0
-
             var y = startY
 
             while (y < endY) {
@@ -59,76 +58,60 @@ object ChartZoomDetector {
                     coloredPixels++
                 }
 
-                if (y > startY) {
-                    val previousPixel =
-                        bitmap.getPixel(x, y - 1)
-
-                    val pr = (previousPixel shr 16) and 0xFF
-                    val pg = (previousPixel shr 8) and 0xFF
-                    val pb = previousPixel and 0xFF
-
-                    if (
-                        abs(red - pr) +
-                        abs(green - pg) +
-                        abs(blue - pb) > 80
-                    ) {
-                        verticalPixels++
-                    }
-                }
-
                 y += 2
             }
 
-            if (coloredPixels >= 2 || verticalPixels >= 5) {
-                candleColumns.add(x)
+            if (coloredPixels >= 2) {
+                activeColumns.add(x)
             }
 
             x += 2
         }
 
-        if (candleColumns.isEmpty()) {
+        if (activeColumns.isEmpty()) {
             return failed("No candle-like details detected")
         }
 
-        var groups = 1
-        var totalWidth = 0
-        var groupStart = candleColumns[0]
-        var previousX = candleColumns[0]
+        val groupWidths = ArrayList<Int>()
 
-        for (i in 1 until candleColumns.size) {
+        var groupStart = activeColumns[0]
+        var previousX = activeColumns[0]
 
-            val currentX = candleColumns[i]
+        val maximumGap = 8
 
-            if (currentX - previousX > 14) {
-                totalWidth += previousX - groupStart
-                groups++
+        for (i in 1 until activeColumns.size) {
+
+            val currentX = activeColumns[i]
+
+            if (currentX - previousX > maximumGap) {
+
+                groupWidths.add(previousX - groupStart + 2)
+
                 groupStart = currentX
             }
 
             previousX = currentX
         }
 
-        totalWidth += previousX - groupStart
+        groupWidths.add(previousX - groupStart + 2)
 
         val averageWidth =
-            totalWidth.toDouble() / groups
+            groupWidths.average()
 
-        val enoughDetail = groups >= 3 && averageWidth >= 18 && averageWidth <= 45
+        val enoughDetail =
+            groupWidths.size >= 3
 
         val message = when {
-    averageWidth < 18 ->
-        "Zoom too far out"
+            !enoughDetail ->
+                "Insufficient candle details"
 
-    averageWidth > 45 ->
-        "Zoom too far in"
-
-    else ->
-        "Zoom acceptable"
-}
+            else ->
+                "Candle details detected - zoom not calibrated"
+        }
 
         return ZoomResult(
             hasEnoughVerticalDetail = enoughDetail,
-            detectedColumns = groups,
+            detectedColumns = groupWidths.size,
             averageColumnWidth = averageWidth,
             message = message
         )
