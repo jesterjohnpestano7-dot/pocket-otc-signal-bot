@@ -37,6 +37,8 @@ private var lastAnalysisTime = 0L
 
 @Volatile
 private var analyzeRequested = false
+@Volatile
+private var analysisResultVisible = false
 
 private var previousGeometry: ChartGeometryMonitor.GeometrySnapshot? = null
 private var geometryStableFrames = 0
@@ -310,8 +312,9 @@ if (analyzeRequested) {
    updateNotification(message)
 
 analyzeRequested = false
+analysisResultVisible = true
 
-} else {
+} else if (!analysisResultVisible) {
 
     
 
