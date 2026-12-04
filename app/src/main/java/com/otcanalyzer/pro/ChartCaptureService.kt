@@ -260,7 +260,7 @@ lastAnalysisTime = now
 if (analyzeRequested) {
 
     
-
+val analysisStartTime = System.currentTimeMillis()
     val result = ChartQualityDetector.analyze(currentBitmap)
     val zoomResult = ChartZoomDetector.analyze(currentBitmap)
     val scaleResult = VerticalScaleDetector.analyze(currentBitmap)
@@ -322,6 +322,19 @@ if (analyzeRequested) {
         updateNotification(
             "Chart analysis | OCR: ${ocrResult.labels.size} price labels"
         )
+AnalysisLogger.log(
+    this,
+    AnalysisLogger.AnalysisEntry(
+        quality = if (result.isReadable) "OK" else result.message,
+        zoom = zoomResult.message,
+        scale = scaleResult.message,
+        candleSummary = candleSummary,
+        regionSummary = regionSummary,
+        ocrSummary = priceSummary,
+        processingMs = System.currentTimeMillis() - analysisStartTime,
+        status = "Completed"
+    )
+)
     }
 
     
