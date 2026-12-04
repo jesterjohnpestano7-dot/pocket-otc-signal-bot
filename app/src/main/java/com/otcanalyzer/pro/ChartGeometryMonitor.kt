@@ -7,15 +7,16 @@ import kotlin.math.abs
 object ChartGeometryMonitor {
 
     data class GeometrySnapshot(
-        val isValid: Boolean,
-        val chartLeft: Int,
-        val chartRight: Int,
-        val chartTop: Int,
-        val chartBottom: Int,
-        val horizontalActivity: Int,
-        val estimatedColumnSpacing: Int,
-        val message: String
-    )
+    val isValid: Boolean,
+    val chartLeft: Int,
+    val chartRight: Int,
+    val chartTop: Int,
+    val chartBottom: Int,
+    val horizontalActivity: Int,
+    val estimatedColumnSpacing: Int,
+    val activeColumnPositions: List<Int>,
+    val message: String
+)
 
     fun analyze(bitmap: Bitmap): GeometrySnapshot {
 
@@ -100,6 +101,7 @@ object ChartGeometryMonitor {
             chartBottom = endY,
             horizontalActivity = activeColumns.size,
             estimatedColumnSpacing = averageSpacing,
+activeColumnPositions = activeColumns,
             message = "Geometry activity detected"
         )
     }
@@ -142,6 +144,7 @@ return activityChanged > activityThreshold ||
             chartBottom = 0,
             horizontalActivity = 0,
             estimatedColumnSpacing = 0,
+activeColumnPositions = emptyList(),
             message = message
         )
     }
