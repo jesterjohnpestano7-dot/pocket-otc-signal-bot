@@ -218,9 +218,14 @@ object FloatingAnalyzerOverlay {
                 }
 
                 historyScroll?.apply {
-                    visibility = View.VISIBLE
-                    scrollTo(0, 0)
-                }
+    visibility = View.VISIBLE
+    scrollTo(0, 0)
+}
+
+layout.post {
+    layout.requestLayout()
+    layout.invalidate()
+}
             }
         }
 
