@@ -1,14 +1,19 @@
-
 package com.otcanalyzer.pro
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -16,288 +21,397 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 object FloatingAnalyzerOverlay {
 
     private var windowManager: WindowManager? = null
     private var panel: LinearLayout? = null
-    private var miniButton: TextView? = null
+    private var miniButton: FrameLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
-    private var qualityText: TextView? = null
-    private var zoomText: TextView? = null
-    private var scaleText: TextView? = null
-    private var candleText: TextView? = null
-    private var regionText: TextView? = null
-    private var analyzeAction: (() -> Unit)? = null
-    private var historyText: TextView? = null
+    private var autoPill: TextView? = null
+    private var expandArrow: TextView? = null
+    private var drawerContainer: LinearLayout? = null
+    private var drawerTitle: TextView? = null
+    private var reasoningText: TextView? = null
     private var historyScroll: ScrollView? = null
+    private var historyText: TextView? = null
+    private var signalBanner: TextView? = null
+    private var logButton: TextView? = null
+
+    private var analyzeAction: (() -> Unit)? = null
+    private var autoModeChangedAction: ((Boolean) -> Unit)? = null
+    private var demoOutcomeAction: ((Boolean) -> Unit)? = null
+
+    private var isAutoEnabled: Boolean = true
+    private var isUserDragging: Boolean = false
+    private var activeDrawerMode: DrawerMode = DrawerMode.NONE
+
+    private var currentPair: String = "OTC PAIR"
+    private var currentTimeframe: String = "M1"
+    private var currentExpiry: String = "5m"
+    private var lastBannerText: String = "NO TRADE • Waiting"
+    private var lastBannerColor: Int = Color.rgb(55, 58, 66)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private enum class DrawerMode { NONE, REASONING, HISTORY }
+
+    private fun Int.dp(context: Context): Int =
+        (this * context.resources.displayMetrics.density).toInt()
+
+    private fun isLandscape(context: Context): Boolean =
+        context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     fun show(context: Context) {
-
         if (panel != null) return
 
-        windowManager = context.getSystemService(
-            Context.WINDOW_SERVICE
-        ) as WindowManager
+        windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val landscape = isLandscape(context)
+        val panelWidthPx = if (landscape) 188.dp(context) else 240.dp(context)
 
-        val layout = LinearLayout(context).apply {
+        val rootLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 14, 18, 14)
-            setBackgroundColor(Color.rgb(30, 30, 30))
+            setPadding(8.dp(context), 6.dp(context), 8.dp(context), 6.dp(context))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 26, 28, 34))
+                cornerRadius = 10.dp(context).toFloat()
+                setStroke(1.dp(context), Color.argb(90, 255, 255, 255))
+            }
         }
+
+        val drawer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(6.dp(context), 6.dp(context), 6.dp(context), 6.dp(context))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(34, 37, 45))
+                cornerRadius = 8.dp(context).toFloat()
+            }
+        }
+
+        val dTitle = TextView(context).apply {
+            text = "SIGNAL REASONING"
+            textSize = 10f
+            setTextColor(Color.rgb(160, 175, 200))
+            setPadding(0, 0, 0, 4.dp(context))
+        }
+        drawerTitle = dTitle
+
+        val rText = TextView(context).apply {
+            text = "• Waiting for live chart scan...\n• Keep Pocket Option at live edge"
+            textSize = 10.5f
+            setTextColor(Color.WHITE)
+            setLineSpacing(2f, 1.1f)
+        }
+        reasoningText = rText
+
+        val hText = TextView(context).apply {
+            text = "No saved analyses found."
+            textSize = 10f
+            setTextColor(Color.WHITE)
+            setLineSpacing(2f, 1.1f)
+        }
+        historyText = hText
+
+        val hScroll = ScrollView(context).apply {
+            visibility = View.GONE
+            isFillViewport = true
+            isNestedScrollingEnabled = false
+            addView(hText, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        historyScroll = hScroll
+
+        drawer.addView(dTitle)
+        drawer.addView(rText)
+        drawer.addView(hScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 115.dp(context)
+        ))
+        drawerContainer = drawer
 
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 4.dp(context))
         }
 
         val title = TextView(context).apply {
-            text = "OTC ANALYZER PRO"
+            text = "OTC PRO"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(2.dp(context), 2.dp(context), 4.dp(context), 2.dp(context))
         }
+
+        val autoBtn = TextView(context).apply {
+            text = if (isAutoEnabled) "AUTO" else "MANUAL"
+            textSize = 9.5f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(6.dp(context), 2.dp(context), 6.dp(context), 2.dp(context))
+            background = createPillDrawable(
+                if (isAutoEnabled) Color.rgb(34, 160, 85) else Color.rgb(90, 95, 105)
+            )
+            setOnClickListener {
+                isAutoEnabled = !isAutoEnabled
+                text = if (isAutoEnabled) "AUTO" else "MANUAL"
+                background = createPillDrawable(
+                    if (isAutoEnabled) Color.rgb(34, 160, 85) else Color.rgb(90, 95, 105)
+                )
+                autoModeChangedAction?.invoke(isAutoEnabled)
+                if (!isAutoEnabled) {
+                    setSignalBanner("NO TRADE • Paused", Color.rgb(65, 68, 76))
+                } else {
+                    setSignalBanner("NO TRADE • Scanning $currentTimeframe", Color.rgb(55, 58, 66))
+                }
+            }
+        }
+        autoPill = autoBtn
+
+        val arrowBtn = TextView(context).apply {
+            text = "↑"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(7.dp(context), 0, 5.dp(context), 0)
+            setOnClickListener { toggleDrawer(context, rootLayout, DrawerMode.REASONING) }
+        }
+        expandArrow = arrowBtn
 
         val minimizeButton = TextView(context).apply {
             text = "−"
-            textSize = 22f
+            textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(14, 0, 14, 0)
-
-            setOnClickListener {
-                minimize(context)
-            }
+            setPadding(6.dp(context), 0, 4.dp(context), 0)
+            setOnClickListener { minimize(context) }
         }
 
-        header.addView(
-            title,
-            LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-        )
-
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(autoBtn)
+        header.addView(arrowBtn)
         header.addView(minimizeButton)
 
-        qualityText = createText(context, "Quality: Waiting...")
-        zoomText = createText(context, "Zoom: Waiting...")
-        scaleText = createText(context, "Scale: Waiting...")
-        candleText = createText(context, "Candles: Waiting...")
-        regionText = createText(context, "Region: Waiting...")
-
-        val historyContent = createText(
-            context,
-            "No history loaded"
-        )
-
-        historyText = historyContent
-
-        val historyContainer = ScrollView(context).apply {
-            visibility = View.GONE
-            isFillViewport = true
-
-            addView(
-    historyContent,
-    android.widget.FrameLayout.LayoutParams(
-        android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
-    )
-)
-        }
-
-        historyScroll = historyContainer
-
-        layout.addView(header)
-        layout.addView(qualityText)
-        layout.addView(zoomText)
-        layout.addView(scaleText)
-        layout.addView(candleText)
-        layout.addView(regionText)
-
-        val historyHeight = (
-            240 * context.resources.displayMetrics.density
-        ).toInt()
-
-        layout.addView(
-            historyContainer,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                historyHeight
-            )
-        )
-
-        val analyzeButton = TextView(context).apply {
-            text = "ANALYZE"
-            textSize = 14f
+        val banner = TextView(context).apply {
+            text = lastBannerText
+            textSize = 11.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(20, 14, 20, 14)
-
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(6.dp(context), 7.dp(context), 6.dp(context), 7.dp(context))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(30, 100, 180))
-                cornerRadius = 12f
-            }
-
-            setOnClickListener {
-                analyzeAction?.invoke()
+                setColor(lastBannerColor)
+                cornerRadius = 6.dp(context).toFloat()
             }
         }
+        signalBanner = banner
 
-        layout.addView(analyzeButton)
-
-        val historyButton = TextView(context).apply {
-            text = "HISTORY"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(20, 14, 20, 14)
-
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(70, 70, 70))
-                cornerRadius = 12f
-            }
-
-            setOnClickListener {
-
-                val records = AnalysisLogger.readLatest(
-                    context,
-                    10
-                )
-
-                val formatter = SimpleDateFormat(
-                    "dd MMM yyyy, hh:mm:ss a",
-                    Locale.getDefault()
-                )
-
-                historyText?.apply {
-
-                    text = if (records.isEmpty()) {
-                        "No saved analyses found."
-                    } else {
-
-                        records.mapIndexed { index, record ->
-
-                            try {
-                                val item = JSONObject(record)
-
-                                val timestamp = item.optLong(
-                                    "timestamp",
-                                    0L
-                                )
-
-                                val date = if (timestamp > 0L) {
-                                    formatter.format(Date(timestamp))
-                                } else {
-                                    "Unknown time"
-                                }
-
-                                buildString {
-                                    append("ANALYSIS #${records.size - index}\n")
-                                    append("Date: $date\n")
-                                    append("Quality: ${item.optString("quality")}\n")
-                                    append("Timeframe: ${item.optString("timeframe")}\n")
-                                    append("Expiry: ${item.optString("expiry")}\n")
-                                    append("Candles: ${item.optString("candles")}\n")
-                                    append("OCR: ${item.optString("ocr")}\n")
-                                    append("Processing: ${item.optLong("processingMs")} ms\n")
-                                    append("Status: ${item.optString("status")}")
-                                }
-
-                            } catch (e: Exception) {
-                                "Unable to read this analysis record."
-                            }
-
-                        }.joinToString(
-                            "\n\n--------------------\n\n"
-                        )
-                    }
-
-                    visibility = View.VISIBLE
-                }
-
-                historyScroll?.apply {
-    visibility = View.VISIBLE
-    scrollTo(0, 0)
-}
-
-layout.post {
-    layout.requestLayout()
-    layout.invalidate()
-}
-            }
+        val actionBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 5.dp(context), 0, 0)
         }
 
-        layout.addView(historyButton)
+        val scanBtn = createMicroButton(context, "SCAN", Color.rgb(30, 105, 190)) {
+            setSignalBanner("SCANNING...", Color.rgb(30, 105, 190))
+            analyzeAction?.invoke()
+        }
+
+        val logBtn = createMicroButton(context, "LOG", Color.rgb(65, 70, 80)) {
+            toggleDrawer(context, rootLayout, DrawerMode.HISTORY)
+        }
+        logButton = logBtn
+
+        val winBtn = createMicroButton(context, "✓W", Color.rgb(38, 120, 72)) {
+            recordDemoOutcome(true)
+        }
+
+        val lossBtn = createMicroButton(context, "✕L", Color.rgb(150, 52, 52)) {
+            recordDemoOutcome(false)
+        }
+        actionBar.addView(scanBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = 3.dp(context) })
+        actionBar.addView(logBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 3.dp(context) })
+        actionBar.addView(winBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = 3.dp(context) })
+        actionBar.addView(lossBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
+
+        rootLayout.addView(drawer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 5.dp(context) })
+        rootLayout.addView(header)
+        rootLayout.addView(banner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        rootLayout.addView(actionBar)
+
+        val dm = context.resources.displayMetrics
+        val defaultX = if (landscape) (dm.widthPixels * 0.69f).toInt() else 20
+        val defaultY = if (landscape) (dm.heightPixels * 0.72f).toInt() else 120
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            panelWidthPx,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 120
+            x = defaultX
+            y = defaultY
         }
 
         overlayParams = params
-        panel = layout
+        panel = rootLayout
 
-        // Only the title area is used as the drag handle.
-        attachDrag(title, params, layout)
+        attachDrag(context, title, params, rootLayout)
 
         try {
-            windowManager?.addView(layout, params)
+            windowManager?.addView(rootLayout, params)
         } catch (e: Exception) {
             panel = null
             overlayParams = null
         }
     }
 
-    private fun minimize(context: Context) {
+    private fun toggleDrawer(context: Context, rootLayout: LinearLayout, targetMode: DrawerMode) {
+        val drawer = drawerContainer ?: return
+        val params = overlayParams ?: return
+        val oldHeight = rootLayout.height
 
+        if (activeDrawerMode == targetMode && drawer.visibility == View.VISIBLE) {
+            drawer.visibility = View.GONE
+            activeDrawerMode = DrawerMode.NONE
+            expandArrow?.text = "↑"
+            logButton?.background = createButtonDrawable(context, Color.rgb(65, 70, 80))
+
+            rootLayout.post {
+                val newHeight = rootLayout.height
+                val heightDiff = oldHeight - newHeight
+                if (heightDiff > 0 && isLandscape(context)) {
+                    val dm = context.resources.displayMetrics
+                    params.y = (params.y + heightDiff).coerceIn(0, (dm.heightPixels - newHeight).coerceAtLeast(0))
+                    try { windowManager?.updateViewLayout(rootLayout, params) } catch (_: Exception) {}
+                }
+            }
+            return
+        }
+
+        activeDrawerMode = targetMode
+        drawer.visibility = View.VISIBLE
+
+        if (targetMode == DrawerMode.REASONING) {
+            expandArrow?.text = "↓"
+            logButton?.background = createButtonDrawable(context, Color.rgb(65, 70, 80))
+            drawerTitle?.text = "REASONING ($currentPair • $currentTimeframe)"
+            reasoningText?.visibility = View.VISIBLE
+            historyScroll?.visibility = View.GONE
+        } else {
+            expandArrow?.text = "↑"
+            logButton?.background = createButtonDrawable(context, Color.rgb(30, 105, 190))
+            drawerTitle?.text = "DEMO HISTORY (LATEST 10)"
+            reasoningText?.visibility = View.GONE
+            historyScroll?.visibility = View.VISIBLE
+            loadHistoryRecords(context)
+            historyScroll?.scrollTo(0, 0)
+        }
+
+        rootLayout.post {
+            val newHeight = rootLayout.height
+            val heightDiff = newHeight - oldHeight
+            if (heightDiff > 0 && isLandscape(context)) {
+                params.y = (params.y - heightDiff).coerceAtLeast(8.dp(context))
+                try { windowManager?.updateViewLayout(rootLayout, params) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun loadHistoryRecords(context: Context) {
+        val records = AnalysisLogger.readLatest(context, 10)
+        val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+        historyText?.text = if (records.isEmpty()) {
+            "No saved analyses yet."
+        } else {
+            records.mapIndexed { index, record ->
+                try {
+                    val item = JSONObject(record)
+                    val timestamp = item.optLong("timestamp", 0L)
+                    val timeStr = if (timestamp > 0L) formatter.format(Date(timestamp)) else "--:--"
+                    val status = item.optString("status", "NO TRADE")
+                    val tf = item.optString("timeframe", currentTimeframe)
+                    val exp = item.optString("expiry", currentExpiry)
+                    "#${records.size - index} [$timeStr] $status ($tf→$exp)"
+                } catch (e: Exception) {
+                    "Unreadable record"
+                }
+            }.joinToString("\n──────────\n")
+        }
+    }
+
+    private fun recordDemoOutcome(isWin: Boolean) {
+        demoOutcomeAction?.invoke(isWin)
+        val prevText = lastBannerText
+        val prevColor = lastBannerColor
+
+        val flashText = if (isWin) "✓ SAVED: WIN ($currentPair)" else "✕ SAVED: LOSS ($currentPair)"
+        val flashColor = if (isWin) Color.rgb(28, 150, 80) else Color.rgb(175, 45, 45)
+
+        setSignalBanner(flashText, flashColor)
+        mainHandler.postDelayed({ setSignalBanner(prevText, prevColor) }, 1600L)
+    }
+
+    private fun minimize(context: Context) {
         val currentPanel = panel ?: return
         val params = overlayParams ?: return
 
         try {
             windowManager?.removeView(currentPanel)
 
-            val button = TextView(context).apply {
+            val bubbleSize = 46.dp(context)
+            val bubbleContainer = FrameLayout(context)
+
+            val circle = TextView(context).apply {
                 text = "OTC"
-                textSize = 13f
+                textSize = 12f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.rgb(30, 100, 180))
-                }
-
-                setOnClickListener {
-                    expand()
+                    setColor(Color.rgb(28, 95, 175))
+                    setStroke(1.dp(context), Color.WHITE)
                 }
             }
 
-            params.width = 60
-            params.height = 60
+            val statusDot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (isAutoEnabled) Color.rgb(46, 210, 105) else Color.GRAY)
+                    setStroke(1.dp(context), Color.BLACK)
+                }
+            }
 
-            miniButton = button
+            bubbleContainer.addView(circle, FrameLayout.LayoutParams(bubbleSize, bubbleSize))
+            bubbleContainer.addView(statusDot, FrameLayout.LayoutParams(11.dp(context), 11.dp(context)).apply {
+                gravity = Gravity.TOP or Gravity.END
+            })
 
-            attachDrag(button, params, button)
+            bubbleContainer.setOnClickListener { expand(context) }
 
-            windowManager?.addView(button, params)
+            params.width = bubbleSize
+            params.height = bubbleSize
 
+            miniButton = bubbleContainer
+            attachDrag(context, bubbleContainer, params, bubbleContainer)
+            windowManager?.addView(bubbleContainer, params)
         } catch (e: Exception) {
             miniButton = null
         }
     }
 
-    private fun expand() {
-
+    private fun expand(context: Context) {
         val button = miniButton ?: return
         val currentPanel = panel ?: return
         val params = overlayParams ?: return
@@ -305,175 +419,130 @@ layout.post {
         try {
             windowManager?.removeView(button)
 
-            params.width =
-                WindowManager.LayoutParams.WRAP_CONTENT
+            val landscape = isLandscape(context)
+            params.width = if (landscape) 188.dp(context) else 240.dp(context)
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT
 
-            params.height =
-                WindowManager.LayoutParams.WRAP_CONTENT
+            val dm = context.resources.displayMetrics
+            params.x = params.x.coerceIn(0, (dm.widthPixels - params.width).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (dm.heightPixels - 120.dp(context)).coerceAtLeast(0))
 
             windowManager?.addView(currentPanel, params)
-
             miniButton = null
-
-        } catch (e: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
-    
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDrag(context: Context, handle: View, params: WindowManager.LayoutParams, rootView: View) {
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var maxX = 0
+        var maxY = 0
+        val touchThreshold = 6f
 
-private fun attachDrag(
-    handle: View,
-    params: WindowManager.LayoutParams,
-    rootView: View
-) {
+        handle.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
 
-    var initialX = 0
-    var initialY = 0
-    var initialTouchX = 0f
-    var initialTouchY = 0f
-    var isDragging = false
+                    val dm = context.resources.displayMetrics
+                    val w = if (rootView.width > 0) rootView.width else params.width
+                    val h = if (rootView.height > 0) rootView.height else 92.dp(context)
+                    maxX = (dm.widthPixels - w).coerceAtLeast(0)
+                    maxY = (dm.heightPixels - h).coerceAtLeast(0)
+                    isUserDragging = false
+                    true
+                }
 
-    // Lower threshold makes dragging respond sooner.
-    val touchThreshold = 5f
+                MotionEvent.ACTION_MOVE -> {
+                    val deltaX = event.rawX - initialTouchX
+                    val deltaY = event.rawY - initialTouchY
 
-    handle.setOnTouchListener { _, event ->
-
-        when (event.actionMasked) {
-
-            MotionEvent.ACTION_DOWN -> {
-                initialX = params.x
-                initialY = params.y
-
-                initialTouchX = event.rawX
-                initialTouchY = event.rawY
-
-                isDragging = false
-                true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-
-                val deltaX = event.rawX - initialTouchX
-                val deltaY = event.rawY - initialTouchY
-
-                if (!isDragging) {
-
-                    if (
-                        kotlin.math.abs(deltaX) > touchThreshold ||
-                        kotlin.math.abs(deltaY) > touchThreshold
-                    ) {
-                        isDragging = true
+                    if (!isUserDragging && (abs(deltaX) > touchThreshold || abs(deltaY) > touchThreshold)) {
+                        isUserDragging = true
                     }
-                }
 
-                if (isDragging) {
-
-                    val newX = initialX + deltaX.toInt()
-                    val newY = initialY + deltaY.toInt()
-
-                    if (params.x != newX || params.y != newY) {
-
-                        params.x = newX
-                        params.y = newY
-
-                        try {
-                            windowManager?.updateViewLayout(
-                                rootView,
-                                params
-                            )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    }
-                }
-
-                true
-            }
-
-            MotionEvent.ACTION_UP -> {
-
-                if (!isDragging) {
-                    handle.performClick()
-                }
-
-                isDragging = false
-                true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                isDragging = false
-                true
-            }
-
-            else -> false
-        }
-    }
+                    if (isUserDragging) {
 }
-
-
-    fun setAnalyzeAction(action: (() -> Unit)?) {
-        analyzeAction = action
-    }
-
-    fun update(
-        quality: String,
-        zoom: String,
-        scale: String,
-        candles: String,
-        region: String
-    ) {
-        android.os.Handler(
-            android.os.Looper.getMainLooper()
-        ).post {
-            qualityText?.text = "Quality: $quality"
-            zoomText?.text = "Zoom: $zoom"
-            scaleText?.text = "Scale: $scale"
-            candleText?.text = "Candles: $candles"
-            regionText?.text = "Region: $region"
-        }
-    }
-
-    fun hide() {
-
-        val oldButton = miniButton
-        val oldPanel = panel
-
-        miniButton = null
-        panel = null
-        overlayParams = null
-
-        try {
-            oldButton?.let {
-                windowManager?.removeViewImmediate(it)
-            }
-        } catch (e: Exception) {
-        }
-
-        try {
-            oldPanel?.let {
-                windowManager?.removeViewImmediate(it)
-            }
-        } catch (e: Exception) {
-        }
-
-        qualityText = null
-        zoomText = null
-        scaleText = null
-        candleText = null
-        regionText = null
-        historyText = null
-        historyScroll = null
-    }
-
-    private fun createText(
-        context: Context,
-        value: String
-    ): TextView {
-        return TextView(context).apply {
-            text = value
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(0, 6, 0, 6)
-        }
-    }
+reasoningText?.text = if (reasons.isEmpty()) {
+"• No clear setup detected yet."
+} else {
+reasons.take(4).joinToString("\n") { "• $it" }
+}
+}
+}
+fun update(quality: String, zoom: String, scale: String, candles: String, region: String) {
+if (isUserDragging) return
+mainHandler.post {
+if (isUserDragging) return@post
+reasoningText?.text = buildString {
+append("• Quality: $quality\n")
+append("• Zoom: $zoom\n")
+append("• Scale: $scale\n")
+append("• Candles: $candles")
+}
+if (lastBannerText.startsWith("SCANNING")) {
+setSignalBanner("NO TRADE • Ready ($currentTimeframe)", Color.rgb(55, 58, 66))
+}
+}
+}
+private fun setSignalBanner(text: String, bgColor: Int) {
+signalBanner?.apply {
+this.text = text
+background = GradientDrawable().apply {
+setColor(bgColor)
+cornerRadius = 6.dp(context).toFloat()
+}
+}
+}
+private fun createMicroButton(context: Context, label: String, bgColor: Int, onClick: () -> Unit): TextView {
+return TextView(context).apply {
+text = label
+textSize = 10f
+setTextColor(Color.WHITE)
+gravity = Gravity.CENTER
+maxLines = 1
+setPadding(4.dp(context), 5.dp(context), 4.dp(context), 5.dp(context))
+background = createButtonDrawable(context, bgColor)
+setOnClickListener { onClick() }
+}
+}
+private fun createButtonDrawable(context: Context, color: Int): GradientDrawable {
+return GradientDrawable().apply {
+setColor(color)
+cornerRadius = 5.dp(context).toFloat()
+}
+}
+private fun createPillDrawable(color: Int): GradientDrawable {
+return GradientDrawable().apply {
+setColor(color)
+cornerRadius = 999f
+}
+}
+fun hide() {
+val oldButton = miniButton
+val oldPanel = panel
+miniButton = null
+panel = null
+overlayParams = null
+isUserDragging = false
+activeDrawerMode = DrawerMode.NONE
+try { oldButton?.let { windowManager?.removeViewImmediate(it) } } catch (: Exception) {}
+try { oldPanel?.let { windowManager?.removeViewImmediate(it) } } catch (: Exception) {}
+autoPill = null
+expandArrow = null
+drawerContainer = null
+drawerTitle = null
+reasoningText = null
+historyScroll = null
+historyText = null
+signalBanner = null
+logButton = null
+}
 }
