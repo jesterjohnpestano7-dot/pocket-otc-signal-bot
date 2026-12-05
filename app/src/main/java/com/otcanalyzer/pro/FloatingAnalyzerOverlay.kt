@@ -320,6 +320,7 @@ layout.post {
     }
 
     
+
 private fun attachDrag(
     handle: View,
     params: WindowManager.LayoutParams,
@@ -332,17 +333,20 @@ private fun attachDrag(
     var initialTouchY = 0f
     var isDragging = false
 
-    val touchThreshold = 12f
+    // Lower threshold makes dragging respond sooner.
+    val touchThreshold = 5f
 
     handle.setOnTouchListener { _, event ->
 
-        when (event.action) {
+        when (event.actionMasked) {
 
             MotionEvent.ACTION_DOWN -> {
                 initialX = params.x
                 initialY = params.y
+
                 initialTouchX = event.rawX
                 initialTouchY = event.rawY
+
                 isDragging = false
                 true
             }
@@ -353,28 +357,33 @@ private fun attachDrag(
                 val deltaY = event.rawY - initialTouchY
 
                 if (!isDragging) {
-                    val distanceX = kotlin.math.abs(deltaX)
-                    val distanceY = kotlin.math.abs(deltaY)
 
                     if (
-                        distanceX > touchThreshold ||
-                        distanceY > touchThreshold
+                        kotlin.math.abs(deltaX) > touchThreshold ||
+                        kotlin.math.abs(deltaY) > touchThreshold
                     ) {
                         isDragging = true
                     }
                 }
 
                 if (isDragging) {
-                    params.x = initialX + deltaX.toInt()
-                    params.y = initialY + deltaY.toInt()
 
-                    try {
-                        windowManager?.updateViewLayout(
-                            rootView,
-                            params
-                        )
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+                    val newX = initialX + deltaX.toInt()
+                    val newY = initialY + deltaY.toInt()
+
+                    if (params.x != newX || params.y != newY) {
+
+                        params.x = newX
+                        params.y = newY
+
+                        try {
+                            windowManager?.updateViewLayout(
+                                rootView,
+                                params
+                            )
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
                     }
                 }
 
@@ -382,6 +391,7 @@ private fun attachDrag(
             }
 
             MotionEvent.ACTION_UP -> {
+
                 if (!isDragging) {
                     handle.performClick()
                 }
