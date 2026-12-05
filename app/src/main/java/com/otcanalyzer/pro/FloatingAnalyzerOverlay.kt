@@ -314,76 +314,87 @@ object FloatingAnalyzerOverlay {
         }
     }
 
-    private fun attachDrag(
-        handle: View,
-        params: WindowManager.LayoutParams,
-        rootView: View
-    ) {
+    
+private fun attachDrag(
+    handle: View,
+    params: WindowManager.LayoutParams,
+    rootView: View
+) {
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        var isDragging = false
+    var initialX = 0
+    var initialY = 0
+    var initialTouchX = 0f
+    var initialTouchY = 0f
+    var isDragging = false
 
-        val touchThreshold = 10
+    val touchThreshold = 12f
 
-        handle.setOnTouchListener { _, event ->
+    handle.setOnTouchListener { _, event ->
 
-            when (event.action) {
+        when (event.action) {
 
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    isDragging = false
-                    true
-                }
+            MotionEvent.ACTION_DOWN -> {
+                initialX = params.x
+                initialY = params.y
+                initialTouchX = event.rawX
+                initialTouchY = event.rawY
+                isDragging = false
+                true
+            }
 
-                MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_MOVE -> {
 
-                    val deltaX = event.rawX - initialTouchX
-                    val deltaY = event.rawY - initialTouchY
+                val deltaX = event.rawX - initialTouchX
+                val deltaY = event.rawY - initialTouchY
+
+                if (!isDragging) {
+                    val distanceX = kotlin.math.abs(deltaX)
+                    val distanceY = kotlin.math.abs(deltaY)
 
                     if (
-                        kotlin.math.abs(deltaX) > touchThreshold ||
-                        kotlin.math.abs(deltaY) > touchThreshold
+                        distanceX > touchThreshold ||
+                        distanceY > touchThreshold
                     ) {
                         isDragging = true
                     }
+                }
 
-                    if (isDragging) {
-                        params.x = initialX + deltaX.toInt()
-                        params.y = initialY + deltaY.toInt()
+                if (isDragging) {
+                    params.x = initialX + deltaX.toInt()
+                    params.y = initialY + deltaY.toInt()
 
+                    try {
                         windowManager?.updateViewLayout(
                             rootView,
                             params
                         )
+                    } catch (e: Exception) {
+                        e.printStackTrace()
                     }
-
-                    true
                 }
 
-                MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
-                        handle.performClick()
-                    }
-
-                    isDragging = false
-                    true
-                }
-
-                MotionEvent.ACTION_CANCEL -> {
-                    isDragging = false
-                    true
-                }
-
-                else -> false
+                true
             }
+
+            MotionEvent.ACTION_UP -> {
+                if (!isDragging) {
+                    handle.performClick()
+                }
+
+                isDragging = false
+                true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
+                true
+            }
+
+            else -> false
         }
     }
+}
+
 
     fun setAnalyzeAction(action: (() -> Unit)?) {
         analyzeAction = action
