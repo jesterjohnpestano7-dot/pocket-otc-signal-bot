@@ -99,12 +99,12 @@ object FloatingAnalyzerOverlay {
             isFillViewport = true
 
             addView(
-                historyContent,
-                ScrollView.LayoutParams(
-                    ScrollView.LayoutParams.MATCH_PARENT,
-                    ScrollView.LayoutParams.WRAP_CONTENT
-                )
-            )
+    historyContent,
+    android.widget.FrameLayout.LayoutParams(
+        android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+        android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
+    )
+)
         }
 
         historyScroll = historyContainer
