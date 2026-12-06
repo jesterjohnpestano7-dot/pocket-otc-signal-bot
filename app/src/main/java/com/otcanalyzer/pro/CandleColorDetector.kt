@@ -1,7 +1,8 @@
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
-import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 object CandleColorDetector {
 
@@ -81,8 +82,13 @@ object CandleColorDetector {
             return failed("Chart region too narrow")
         }
 
-        val colors = classifyRegionPixels(bitmap, startX, startY, regionWidth, regionHeight)
-        val bodies = detectSolidBodies(colors, regionWidth, regionHeight)
+        val isLandscape = bitmap.width > bitmap.height
+        val minBodyWidth = if (isLandscape) 3 else 4
+
+        val (bodyColors, wickColors) = classifyRegionPixels(
+            bitmap, startX, startY, regionWidth, regionHeight
+        )
+        val bodies = detectSolidBodies(bodyColors, regionWidth, regionHeight, minBodyWidth)
 
         val candidates = mutableListOf<CandleCandidate>()
         val reconstructed = mutableListOf<ReconstructedCandle>()
@@ -90,7 +96,7 @@ object CandleColorDetector {
         for ((idx, body) in bodies.withIndex()) {
             val centerX = (body.left + body.right) / 2
             val (wickTop, wickBottom) = traceCenterWick(
-                colors = colors,
+                wickColors = wickColors,
                 regionWidth = regionWidth,
                 regionHeight = regionHeight,
                 centerX = centerX,
@@ -102,7 +108,8 @@ object CandleColorDetector {
             val isBullish = body.colorCode == 1.toByte()
             val bodyHeightPx = body.bottom - body.top + 1
             val wickSpanPx = wickBottom - wickTop + 1
-            val isDoji = bodyHeightPx <= 2 || (wickSpanPx >= 8 && bodyHeightPx.toFloat() / wickSpanPx < 0.14f)
+            val isDoji = bodyHeightPx <= 2 ||
+                (wickSpanPx >= 8 && bodyHeightPx.toFloat() / wickSpanPx < 0.14f)
 
             val absLeft = startX + body.left
             val absRight = startX + body.right
@@ -193,34 +200,43 @@ object CandleColorDetector {
         startY: Int,
         regionWidth: Int,
         regionHeight: Int
-    ): ByteArray {
-        val colors = ByteArray(regionWidth * regionHeight)
-        for (y in 0 until regionHeight) {
-            val rowOffset = y * regionWidth
-            val bmpY = startY + y
-            for (x in 0 until regionWidth) {
-                val pixel = bitmap.getPixel(startX + x, bmpY)
-                val r = (pixel shr 16) and 0xFF
-                val g = (pixel shr 8) and 0xFF
-                val b = pixel and 0xFF
+    ): Pair<ByteArray, ByteArray> {
+        val totalPixels = regionWidth * regionHeight
+        val pixels = IntArray(totalPixels)
+        bitmap.getPixels(pixels, 0, regionWidth, startX, startY, regionWidth, regionHeight)
 
-                val isGreen = g > 75 && g > r * 1.16 && g > b * 1.10
-                val isRed = r > 75 && r > g * 1.16 && r > b * 1.10
+        val bodyColors = ByteArray(totalPixels)
+        val wickColors = ByteArray(totalPixels)
 
-                if (isGreen) {
-                    colors[rowOffset + x] = 1
-                } else if (isRed) {
-                    colors[rowOffset + x] = 2
-                }
+        for (i in 0 until totalPixels) {
+            val pixel = pixels[i]
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+
+            // Solid body threshold
+            if (g > 75 && g > r * 1.16 && g > b * 1.10) {
+                bodyColors[i] = 1
+                wickColors[i] = 1
+            } else if (r > 75 && r > g * 1.16 && r > b * 1.10) {
+                bodyColors[i] = 2
+                wickColors[i] = 2
+            } else if (g > 56 && g > r * 1.13 && g > b * 1.06) {
+                // Anti-aliased 1px green wick tip against dark chart canvas
+                wickColors[i] = 1
+            } else if (r > 56 && r > g * 1.13 && r > b * 1.06) {
+                // Anti-aliased 1px red wick tip against dark chart canvas
+                wickColors[i] = 2
             }
         }
-        return colors
+        return bodyColors to wickColors
     }
 
     private fun detectSolidBodies(
         colors: ByteArray,
         regionWidth: Int,
-        regionHeight: Int
+        regionHeight: Int,
+        minBodyWidth: Int
     ): List<RawBody> {
         val colColor = ByteArray(regionWidth)
         val colTop = IntArray(regionWidth) { -1 }
@@ -241,7 +257,6 @@ object CandleColorDetector {
             }
             if (dominant == 0.toByte()) continue
 
-            // Find the densest vertical run in this column (bridging up to 2px gridline gaps)
             var bestRunStart = -1
             var bestRunEnd = -1
             var bestRunPixels = 0
@@ -278,8 +293,7 @@ object CandleColorDetector {
             }
         }
 
-        // Group adjacent same-color columns into solid bodies (width >= 4px)
-        val bodies = mutableListOf<RawBody>()
+        val rawGroups = mutableListOf<Triple<Byte, Int, Int>>()
         var x = 0
         while (x < regionWidth) {
             val c = colColor[x]
@@ -287,38 +301,64 @@ object CandleColorDetector {
                 x++
                 continue
             }
-
             val groupStart = x
             var groupEnd = x
             while (groupEnd + 1 < regionWidth && colColor[groupEnd + 1] == c) {
                 groupEnd++
             }
-
             val width = groupEnd - groupStart + 1
-            if (width >= 4) {
-                // Use median/majority top & bottom across body columns so center wicks don't inflate body height
+            if (width >= minBodyWidth) {
+                rawGroups.add(Triple(c, groupStart, groupEnd))
+            }
+            x = groupEnd + 1
+        }
+
+        if (rawGroups.isEmpty()) return emptyList()
+
+        // Estimate typical candle body width to split any touching same-color candles
+        val widths = rawGroups.map { it.third - it.second + 1 }.sorted()
+        val medianWidth = widths[widths.size / 2].coerceAtLeast(minBodyWidth)
+        val splitThreshold = max(minBodyWidth * 2 + 2, (medianWidth * 2.2f).roundToInt())
+
+        val bodies = mutableListOf<RawBody>()
+        for ((c, groupStart, groupEnd) in rawGroups) {
+            val totalW = groupEnd - groupStart + 1
+            val subCount = if (totalW >= splitThreshold) {
+                (totalW.toFloat() / (medianWidth + 1)).roundToInt().coerceIn(2, 6)
+            } else {
+                1
+            }
+
+            for (part in 0 until subCount) {
+                val subStart = groupStart + (totalW * part) / subCount
+                val subEnd = if (part == subCount - 1) {
+                    groupEnd
+                } else {
+                    (groupStart + (totalW * (part + 1)) / subCount - 1).coerceAtLeast(subStart)
+                }
+
                 val tops = mutableListOf<Int>()
                 val bottoms = mutableListOf<Int>()
-                for (gx in groupStart..groupEnd) {
+                for (gx in subStart..subEnd) {
                     if (colTop[gx] >= 0) tops.add(colTop[gx])
                     if (colBottom[gx] >= 0) bottoms.add(colBottom[gx])
                 }
+                if (tops.isEmpty() || bottoms.isEmpty()) continue
                 tops.sort()
                 bottoms.sort()
 
                 val bodyTop = tops[tops.size / 2]
                 val bodyBottom = bottoms[bottoms.size / 2]
                 if (bodyBottom >= bodyTop) {
-                    bodies.add(RawBody(c, groupStart, groupEnd, bodyTop, bodyBottom))
+                    bodies.add(RawBody(c, subStart, subEnd, bodyTop, bodyBottom))
                 }
             }
-            x = groupEnd + 1
         }
         return bodies
     }
 
     private fun traceCenterWick(
-        colors: ByteArray,
+        wickColors: ByteArray,
         regionWidth: Int,
         regionHeight: Int,
         centerX: Int,
@@ -329,13 +369,12 @@ object CandleColorDetector {
         val minWickX = (centerX - 1).coerceIn(0, regionWidth - 1)
         val maxWickX = (centerX + 1).coerceIn(0, regionWidth - 1)
 
-        // Trace upward from bodyTop for upper wick (bridging up to 2px gridlines)
         var wickTop = bodyTop
         var upGap = 0
         for (y in (bodyTop - 1) downTo 0) {
             var hit = false
             for (wx in minWickX..maxWickX) {
-                if (colors[y * regionWidth + wx] == colorCode) {
+                if (wickColors[y * regionWidth + wx] == colorCode) {
                     hit = true
                     break
                 }
@@ -349,13 +388,12 @@ object CandleColorDetector {
             }
         }
 
-        // Trace downward from bodyBottom for lower wick (bridging up to 2px gridlines)
         var wickBottom = bodyBottom
         var downGap = 0
         for (y in (bodyBottom + 1) until regionHeight) {
             var hit = false
             for (wx in minWickX..maxWickX) {
-                if (colors[y * regionWidth + wx] == colorCode) {
+                if (wickColors[y * regionWidth + wx] == colorCode) {
                     hit = true
                     break
                 }
