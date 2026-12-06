@@ -98,7 +98,6 @@ object FloatingAnalyzerOverlay {
             setPadding(0, 0, 0, 4.dp(context))
         }
         drawerTitle = dTitle
-
         val rText = TextView(context).apply {
             text = "• Waiting for live chart scan...\n• Keep Pocket Option at live edge"
             textSize = 10.5f
@@ -119,18 +118,25 @@ object FloatingAnalyzerOverlay {
             visibility = View.GONE
             isFillViewport = true
             isNestedScrollingEnabled = false
-            addView(hText, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            ))
+            addView(
+                hText,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
         }
         historyScroll = hScroll
 
         drawer.addView(dTitle)
         drawer.addView(rText)
-        drawer.addView(hScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 115.dp(context)
-        ))
+        drawer.addView(
+            hScroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                115.dp(context)
+            )
+        )
         drawerContainer = drawer
 
         val header = LinearLayout(context).apply {
@@ -196,7 +202,6 @@ object FloatingAnalyzerOverlay {
         header.addView(autoBtn)
         header.addView(arrowBtn)
         header.addView(minimizeButton)
-
         val banner = TextView(context).apply {
             text = lastBannerText
             textSize = 11.5f
@@ -235,14 +240,47 @@ object FloatingAnalyzerOverlay {
         val lossBtn = createMicroButton(context, "✕L", Color.rgb(150, 52, 52)) {
             recordDemoOutcome(false)
         }
-        actionBar.addView(scanBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = 3.dp(context) })
-        actionBar.addView(logBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 3.dp(context) })
-        actionBar.addView(winBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = 3.dp(context) })
-        actionBar.addView(lossBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f))
 
-        rootLayout.addView(drawer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 5.dp(context) })
+        actionBar.addView(
+            scanBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+                marginEnd = 3.dp(context)
+            }
+        )
+        actionBar.addView(
+            logBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 3.dp(context)
+            }
+        )
+        actionBar.addView(
+            winBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+                marginEnd = 3.dp(context)
+            }
+        )
+        actionBar.addView(
+            lossBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f)
+        )
+
+        rootLayout.addView(
+            drawer,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 5.dp(context)
+            }
+        )
         rootLayout.addView(header)
-        rootLayout.addView(banner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        rootLayout.addView(
+            banner,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
         rootLayout.addView(actionBar)
 
         val dm = context.resources.displayMetrics
@@ -275,7 +313,6 @@ object FloatingAnalyzerOverlay {
             overlayParams = null
         }
     }
-
     private fun toggleDrawer(context: Context, rootLayout: LinearLayout, targetMode: DrawerMode) {
         val drawer = drawerContainer ?: return
         val params = overlayParams ?: return
@@ -292,8 +329,14 @@ object FloatingAnalyzerOverlay {
                 val heightDiff = oldHeight - newHeight
                 if (heightDiff > 0 && isLandscape(context)) {
                     val dm = context.resources.displayMetrics
-                    params.y = (params.y + heightDiff).coerceIn(0, (dm.heightPixels - newHeight).coerceAtLeast(0))
-                    try { windowManager?.updateViewLayout(rootLayout, params) } catch (_: Exception) {}
+                    params.y = (params.y + heightDiff).coerceIn(
+                        0,
+                        (dm.heightPixels - newHeight).coerceAtLeast(0)
+                    )
+                    try {
+                        windowManager?.updateViewLayout(rootLayout, params)
+                    } catch (_: Exception) {
+                    }
                 }
             }
             return
@@ -323,7 +366,10 @@ object FloatingAnalyzerOverlay {
             val heightDiff = newHeight - oldHeight
             if (heightDiff > 0 && isLandscape(context)) {
                 params.y = (params.y - heightDiff).coerceAtLeast(8.dp(context))
-                try { windowManager?.updateViewLayout(rootLayout, params) } catch (_: Exception) {}
+                try {
+                    windowManager?.updateViewLayout(rootView = rootLayout, params)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -362,7 +408,6 @@ object FloatingAnalyzerOverlay {
         setSignalBanner(flashText, flashColor)
         mainHandler.postDelayed({ setSignalBanner(prevText, prevColor) }, 1600L)
     }
-
     private fun minimize(context: Context) {
         val currentPanel = panel ?: return
         val params = overlayParams ?: return
@@ -394,9 +439,12 @@ object FloatingAnalyzerOverlay {
             }
 
             bubbleContainer.addView(circle, FrameLayout.LayoutParams(bubbleSize, bubbleSize))
-            bubbleContainer.addView(statusDot, FrameLayout.LayoutParams(11.dp(context), 11.dp(context)).apply {
-                gravity = Gravity.TOP or Gravity.END
-            })
+            bubbleContainer.addView(
+                statusDot,
+                FrameLayout.LayoutParams(11.dp(context), 11.dp(context)).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                }
+            )
 
             bubbleContainer.setOnClickListener { expand(context) }
 
@@ -429,11 +477,17 @@ object FloatingAnalyzerOverlay {
 
             windowManager?.addView(currentPanel, params)
             miniButton = null
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDrag(context: Context, handle: View, params: WindowManager.LayoutParams, rootView: View) {
+    private fun attachDrag(
+        context: Context,
+        handle: View,
+        params: WindowManager.LayoutParams,
+        rootView: View
+    ) {
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -469,80 +523,183 @@ object FloatingAnalyzerOverlay {
                     }
 
                     if (isUserDragging) {
+                        val newX = (initialX + deltaX.toInt()).coerceIn(0, maxX)
+                        val newY = (initialY + deltaY.toInt()).coerceIn(0, maxY)
+
+                        if (params.x != newX || params.y != newY) {
+                            params.x = newX
+                            params.y = newY
+                            try {
+                                windowManager?.updateViewLayout(rootView, params)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (!isUserDragging) handle.performClick()
+                    isUserDragging = false
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    isUserDragging = false
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    fun setAnalyzeAction(action: (() -> Unit)?) {
+        analyzeAction = action
+    }
+
+    fun setAutoModeChangedAction(action: ((Boolean) -> Unit)?) {
+        autoModeChangedAction = action
+    }
+
+    fun setDemoOutcomeAction(action: ((Boolean) -> Unit)?) {
+        demoOutcomeAction = action
+    }
+
+    fun isAutoScanEnabled(): Boolean = isAutoEnabled
+
+    fun setCaptureHidden(hidden: Boolean) {
+        mainHandler.post { panel?.alpha = if (hidden) 0f else 1f }
+    }
+
+    fun updateSignal(
+        pair: String,
+        timeframe: String,
+        expiry: String,
+        action: String,
+        score: Int,
+        countdown: String,
+        reasons: List<String>
+    ) {
+        if (isUserDragging) return
+        currentPair = pair
+        currentTimeframe = timeframe
+        currentExpiry = expiry
+
+        val upperAction = action.uppercase(Locale.getDefault())
+        val bannerColor = when {
+            upperAction.startsWith("BUY") -> Color.rgb(30, 158, 82)
+            upperAction.startsWith("SELL") -> Color.rgb(195, 52, 52)
+            else -> Color.rgb(55, 58, 66)
+        }
+
+        val bannerLabel = if (upperAction == "BUY" || upperAction == "SELL") {
+            "$upperAction $score% | $timeframe→$expiry | $countdown"
+        } else {
+            val shortReason = reasons.firstOrNull()?.take(18) ?: "Waiting"
+            "NO TRADE • $shortReason"
+        }
+
+        lastBannerText = bannerLabel
+        lastBannerColor = bannerColor
+
+        mainHandler.post {
+            if (isUserDragging) return@post
+            setSignalBanner(bannerLabel, bannerColor)
+            if (activeDrawerMode == DrawerMode.REASONING) {
+                drawerTitle?.text = "REASONING ($currentPair • $currentTimeframe)"
+            }
+            reasoningText?.text = if (reasons.isEmpty()) {
+                "• No clear setup detected yet."
+            } else {
+                reasons.take(4).joinToString("\n") { "• $it" }
+            }
+        }
+    }
+
+    fun update(quality: String, zoom: String, scale: String, candles: String, region: String) {
+        if (isUserDragging) return
+        mainHandler.post {
+            if (isUserDragging) return@post
+            reasoningText?.text = buildString {
+                append("• Quality: $quality\n")
+                append("• Zoom: $zoom\n")
+                append("• Scale: $scale\n")
+                append("• Candles: $candles")
+            }
+            if (lastBannerText.startsWith("SCANNING")) {
+                setSignalBanner("NO TRADE • Ready ($currentTimeframe)", Color.rgb(55, 58, 66))
+            }
+        }
+    }
+
+    private fun setSignalBanner(text: String, bgColor: Int) {
+        signalBanner?.apply {
+            this.text = text
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = 6.dp(context).toFloat()
+            }
+        }
+    }
+
+    private fun createMicroButton(context: Context, label: String, bgColor: Int, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 10f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(4.dp(context), 5.dp(context), 4.dp(context), 5.dp(context))
+            background = createButtonDrawable(context, bgColor)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createButtonDrawable(context: Context, color: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = 5.dp(context).toFloat()
+        }
+    }
+
+    private fun createPillDrawable(color: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = 999f
+        }
+    }
+
+    fun hide() {
+        val oldButton = miniButton
+        val oldPanel = panel
+        miniButton = null
+        panel = null
+        overlayParams = null
+        isUserDragging = false
+        activeDrawerMode = DrawerMode.NONE
+
+        try {
+            oldButton?.let { windowManager?.removeViewImmediate(it) }
+        } catch (_: Exception) {
+        }
+
+        try {
+            oldPanel?.let { windowManager?.removeViewImmediate(it) }
+        } catch (_: Exception) {
+        }
+
+        autoPill = null
+        expandArrow = null
+        drawerContainer = null
+        drawerTitle = null
+        reasoningText = null
+        historyScroll = null
+        historyText = null
+        signalBanner = null
+        logButton = null
+    }
 }
-reasoningText?.text = if (reasons.isEmpty()) {
-"• No clear setup detected yet."
-} else {
-reasons.take(4).joinToString("\n") { "• $it" }
-}
-}
-}
-fun update(quality: String, zoom: String, scale: String, candles: String, region: String) {
-if (isUserDragging) return
-mainHandler.post {
-if (isUserDragging) return@post
-reasoningText?.text = buildString {
-append("• Quality: $quality\n")
-append("• Zoom: $zoom\n")
-append("• Scale: $scale\n")
-append("• Candles: $candles")
-}
-if (lastBannerText.startsWith("SCANNING")) {
-setSignalBanner("NO TRADE • Ready ($currentTimeframe)", Color.rgb(55, 58, 66))
-}
-}
-}
-private fun setSignalBanner(text: String, bgColor: Int) {
-signalBanner?.apply {
-this.text = text
-background = GradientDrawable().apply {
-setColor(bgColor)
-cornerRadius = 6.dp(context).toFloat()
-}
-}
-}
-private fun createMicroButton(context: Context, label: String, bgColor: Int, onClick: () -> Unit): TextView {
-return TextView(context).apply {
-text = label
-textSize = 10f
-setTextColor(Color.WHITE)
-gravity = Gravity.CENTER
-maxLines = 1
-setPadding(4.dp(context), 5.dp(context), 4.dp(context), 5.dp(context))
-background = createButtonDrawable(context, bgColor)
-setOnClickListener { onClick() }
-}
-}
-private fun createButtonDrawable(context: Context, color: Int): GradientDrawable {
-return GradientDrawable().apply {
-setColor(color)
-cornerRadius = 5.dp(context).toFloat()
-}
-}
-private fun createPillDrawable(color: Int): GradientDrawable {
-return GradientDrawable().apply {
-setColor(color)
-cornerRadius = 999f
-}
-}
-fun hide() {
-val oldButton = miniButton
-val oldPanel = panel
-miniButton = null
-panel = null
-overlayParams = null
-isUserDragging = false
-activeDrawerMode = DrawerMode.NONE
-try { oldButton?.let { windowManager?.removeViewImmediate(it) } } catch (: Exception) {}
-try { oldPanel?.let { windowManager?.removeViewImmediate(it) } } catch (: Exception) {}
-autoPill = null
-expandArrow = null
-drawerContainer = null
-drawerTitle = null
-reasoningText = null
-historyScroll = null
-historyText = null
-signalBanner = null
-logButton = null
-}
-}
+
