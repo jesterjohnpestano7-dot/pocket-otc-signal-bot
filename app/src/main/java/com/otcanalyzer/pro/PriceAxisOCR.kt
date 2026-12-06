@@ -89,7 +89,6 @@ object PriceAxisOCR {
         val origWidth = bitmap.width
         val origHeight = bitmap.height
 
-        // Gear 1 passes a 1/4-scale eco frame; upscale small frames 2x so ML Kit reads tiny countdown timers reliably
         val maxDim = max(origWidth, origHeight)
         val scaleFactor = if (maxDim < 720) 2 else 1
         val processBitmap = if (scaleFactor > 1) {
@@ -133,14 +132,14 @@ object PriceAxisOCR {
 
         val isLandscape = screenWidth > screenHeight
 
-        // Orientation-aware ROI zones for Pocket Option UI
-        val priceAxisMinX = if (isLandscape) (screenWidth * 0.72).toInt() else (screenWidth * 0.78).toInt()
-        val priceAxisMaxX = if (isLandscape) (screenWidth * 0.87).toInt() else screenWidth
-        val priceAxisMinY = if (isLandscape) (screenHeight * 0.08).toInt() else (screenHeight * 0.12).toInt()
-        val priceAxisMaxY = if (isLandscape) (screenHeight * 0.90).toInt() else (screenHeight * 0.74).toInt()
+        // Orientation-aware ROI zones calibrated to Pocket Option Portrait & Landscape layouts
+        val priceAxisMinX = if (isLandscape) (screenWidth * 0.58).toInt() else (screenWidth * 0.78).toInt()
+        val priceAxisMaxX = if (isLandscape) (screenWidth * 0.70).toInt() else screenWidth
+        val priceAxisMinY = if (isLandscape) (screenHeight * 0.16).toInt() else (screenHeight * 0.12).toInt()
+        val priceAxisMaxY = if (isLandscape) (screenHeight * 0.88).toInt() else (screenHeight * 0.67).toInt()
 
-        val topBarMaxY = if (isLandscape) (screenHeight * 0.18).toInt() else (screenHeight * 0.16).toInt()
-        val topLeftMaxX = if (isLandscape) (screenWidth * 0.50).toInt() else (screenWidth * 0.65).toInt()
+        val topBarMaxY = if (isLandscape) (screenHeight * 0.36).toInt() else (screenHeight * 0.22).toInt()
+        val topLeftMaxX = if (isLandscape) (screenWidth * 0.45).toInt() else (screenWidth * 0.65).toInt()
 
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
@@ -148,7 +147,6 @@ object PriceAxisOCR {
                 val text = line.text.trim()
                 if (text.isEmpty()) continue
 
-                // Map coordinates back to original input bitmap space if upscaled
                 val bounds = if (scaleFactor > 1) {
                     Rect(
                         (rawBounds.left.toFloat() / scaleFactor).roundToInt(),
@@ -174,18 +172,18 @@ object PriceAxisOCR {
                 }
 
                 val inTradePanel = if (isLandscape) {
-                    cx >= (screenWidth * 0.80).toInt()
+                    cx >= (screenWidth * 0.68).toInt()
                 } else {
-                    cy >= (screenHeight * 0.72).toInt()
+                    cy >= (screenHeight * 0.68).toInt()
                 }
                 if (inTradePanel) {
                     tradePanelCandidates.add(bounds to text)
                 }
 
                 val inChartArea = if (isLandscape) {
-                    cy > topBarMaxY && cx < (screenWidth * 0.84).toInt()
+                    cy > (screenHeight * 0.12).toInt() && cx < (screenWidth * 0.68).toInt()
                 } else {
-                    cy in (topBarMaxY + 1)..(screenHeight * 0.74).toInt()
+                    cy in (screenHeight * 0.12).toInt()..(screenHeight * 0.68).toInt()
                 }
                 if (inChartArea) {
                     chartTimerCandidates.add(bounds to text)
@@ -237,7 +235,6 @@ object PriceAxisOCR {
     }
 
     private fun parsePriceLine(rawText: String, bounds: Rect): PriceLabel? {
-        // Reject percentages, currency symbols, or timers that leak into the right edge
         if (rawText.contains("%") || rawText.contains("$") || rawText.contains(":")) return null
 
         val normalized = rawText
@@ -252,7 +249,6 @@ object PriceAxisOCR {
             .replace("s", "5")
             .replace("B", "8")
 
-        // Pocket Option price axis labels always have a decimal point (e.g. 1.08452, 154.320, 64250.50)
         val match = Regex("^(\\d{1,7}\\.\\d{1,8})$").matchEntire(normalized)
             ?: return null
 
@@ -278,7 +274,6 @@ object PriceAxisOCR {
     ): List<PriceLabel> {
         if (sortedByY.isEmpty()) return emptyList()
 
-        // Enforce dominant decimal precision (filters out random numbers/payouts)
         val decimalCounts = sortedByY.groupingBy { countDecimals(it.text) }.eachCount()
         val dominantDecimals = decimalCounts.maxByOrNull { it.value }?.key ?: 5
         val samePrecision = sortedByY.filter { abs(countDecimals(it.text) - dominantDecimals) <= 1 }
@@ -286,7 +281,6 @@ object PriceAxisOCR {
 
         if (pool.size <= 2) return pool
 
-        // Deduplicate overlapping boxes (min vertical gap ~1.2% of screen height)
         val minGapPx = max(6, (screenHeight * 0.012f).roundToInt())
         val deduped = mutableListOf<PriceLabel>()
         for (label in pool) {
@@ -298,7 +292,6 @@ object PriceAxisOCR {
 
         if (deduped.size <= 2) return deduped
 
-        // Keep strictly descending prices from top to bottom (allowing small current-price badge skip)
         val monotonic = mutableListOf<PriceLabel>()
         for (candidate in deduped) {
             if (monotonic.isEmpty()) {
@@ -345,7 +338,6 @@ object PriceAxisOCR {
 
         if (totalDeltaY <= 0.0 || totalDeltaPrice <= 0.0) return null
 
-        // Least-squares slope fit across all validated ticks for sub-pixel accuracy
         val meanY = labels.map { it.centerY.toDouble() }.average()
         val meanP = labels.map { it.price }.average()
         var num = 0.0
@@ -532,12 +524,10 @@ object PriceAxisOCR {
     ): Pair<String?, Int?> {
         val maxAllowedSec = (timeframeSeconds ?: 3600).coerceAtLeast(5)
 
-        // Prioritize chart-area timers closer to the live candle / right price axis
         val sortedChart = chartTimerCandidates.sortedByDescending { it.first.centerX() }
 
         for ((bounds, raw) in sortedChart) {
             if (raw.contains("UTC", ignoreCase = true)) continue
-            // Ignore far-left watermark/indicator timestamps
             if (bounds.centerX() < (screenWidth * 0.25).toInt()) continue
 
             val norm = normalizeTimerDigits(raw)
