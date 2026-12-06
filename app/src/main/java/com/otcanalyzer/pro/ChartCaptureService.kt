@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -138,7 +139,6 @@ class ChartCaptureService : Service() {
 
         return START_NOT_STICKY
     }
-
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -223,10 +223,10 @@ class ChartCaptureService : Service() {
                 captureHandler
             )
             lastCountdownSeconds = -1
+            FloatingAnalyzerOverlay.onOrientationChanged(this)
         } catch (_: Exception) {
         }
     }
-
 
     private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
@@ -346,7 +346,6 @@ class ChartCaptureService : Service() {
             }
         }, 65L)
     }
-
 
     private fun runGear1EcoWatchdog(fullBitmap: Bitmap) {
         val quarterW = (fullBitmap.width / 4).coerceAtLeast(120)
@@ -534,6 +533,11 @@ class ChartCaptureService : Service() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        FloatingAnalyzerOverlay.onOrientationChanged(this, newConfig.orientation)
+    }
+
     override fun onDestroy() {
         FloatingAnalyzerOverlay.setAnalyzeAction(null)
         FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
@@ -562,5 +566,3 @@ class ChartCaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-
-
