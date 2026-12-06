@@ -48,10 +48,11 @@ object VerticalScaleDetector {
             return failed("Image too small")
         }
 
-        val startX = bitmap.width * 82 / 100
-        val endX = bitmap.width * 99 / 100
-        val startY = bitmap.height * 15 / 100
-        val endY = bitmap.height * 70 / 100
+        val isLandscape = bitmap.width > bitmap.height
+        val startX = if (isLandscape) bitmap.width * 58 / 100 else bitmap.width * 82 / 100
+        val endX = if (isLandscape) bitmap.width * 69 / 100 else bitmap.width * 99 / 100
+        val startY = if (isLandscape) bitmap.height * 22 / 100 else bitmap.height * 15 / 100
+        val endY = if (isLandscape) bitmap.height * 86 / 100 else bitmap.height * 66 / 100
 
         var brightPixels = 0
         var horizontalTransitions = 0
@@ -95,10 +96,6 @@ object VerticalScaleDetector {
         )
     }
 
-    /**
-     * Step 2 Full Calibration:
-     * Combines pixel contrast check + Live-Edge Guard + OLS Linear Ruler (R^2 >= 0.995).
-     */
     fun calibrate(
         bitmap: Bitmap,
         ocrResult: PriceAxisOCR.OCRResult
@@ -172,7 +169,6 @@ object VerticalScaleDetector {
         var working = labels.sortedBy { it.centerY }
         var bestFit = computeOls(working) ?: return null
 
-        // If R^2 < 0.995 and we have >= 4 labels, drop the single worst outlier and re-fit once
         if (bestFit.rSquared < 0.995 && working.size >= 4) {
             val worstIdx = working.indices.maxByOrNull { idx ->
                 val predicted = bestFit.slopePricePerPixel * working[idx].centerY + bestFit.interceptPrice
@@ -216,7 +212,6 @@ object VerticalScaleDetector {
         if (abs(sXX) < 1e-9 || abs(sYY) < 1e-12) return null
 
         val slope = sXY / sXX
-        // On charts, Y increases downward while price decreases downward -> slope must be negative
         if (slope >= 0.0) return null
 
         val intercept = meanY - slope * meanX
@@ -254,3 +249,4 @@ object VerticalScaleDetector {
         )
     }
 }
+
