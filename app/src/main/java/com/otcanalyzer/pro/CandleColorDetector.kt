@@ -83,7 +83,7 @@ object CandleColorDetector {
         }
 
         val isLandscape = bitmap.width > bitmap.height
-        val minBodyWidth = if (isLandscape) 3 else 4
+        val minBodyWidth = if (isLandscape) 2 else 3
 
         val (bodyColors, wickColors) = classifyRegionPixels(
             bitmap, startX, startY, regionWidth, regionHeight
