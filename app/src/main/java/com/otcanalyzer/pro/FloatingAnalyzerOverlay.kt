@@ -327,7 +327,7 @@ object FloatingAnalyzerOverlay {
             16.dp(appCtx)
         }
         val defaultY = if (landscape) {
-            (screenH * 0.72f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
+            (screenH * 0.75f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
         } else {
             (screenH * 0.21f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
         }
@@ -390,7 +390,7 @@ object FloatingAnalyzerOverlay {
                 params.height = bubbleSize
                 if (isNowLandscape) {
                     params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - bubbleSize).coerceAtLeast(0))
-                    params.y = (screenH * 0.72f).toInt().coerceIn(0, (screenH - bubbleSize).coerceAtLeast(0))
+                    params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - bubbleSize).coerceAtLeast(0))
                 } else {
                     params.x = params.x.coerceIn(0, (screenW - bubbleSize).coerceAtLeast(0))
                     params.y = params.y.coerceIn(0, (screenH - bubbleSize).coerceAtLeast(0))
@@ -413,7 +413,7 @@ object FloatingAnalyzerOverlay {
 
             if (isNowLandscape) {
                 params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.72f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
+                params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
             } else {
                 params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
                 params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
@@ -433,7 +433,7 @@ object FloatingAnalyzerOverlay {
                 val measuredH = if (postPanel.height > 0) postPanel.height else currentHeight
                 if (w > h) {
                     postParams.x = (w * 0.69f).toInt().coerceIn(0, (w - targetWidth).coerceAtLeast(0))
-                    postParams.y = (h * 0.72f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
+                    postParams.y = (h * 0.75f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
                 } else {
                     postParams.x = 16.dp(context).coerceIn(0, (w - targetWidth).coerceAtLeast(0))
                     postParams.y = (h * 0.21f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
@@ -614,7 +614,7 @@ object FloatingAnalyzerOverlay {
             val (screenW, screenH) = getRealBounds(context)
             if (landscape) {
                 params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.72f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
+                params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
             } else {
                 params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
                 params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
@@ -743,7 +743,7 @@ object FloatingAnalyzerOverlay {
         val bannerLabel = if (upperAction == "BUY" || upperAction == "SELL") {
             "$upperAction $score% | $timeframe→$expiry | $countdown"
         } else {
-            val shortReason = reasons.firstOrNull()?.take(18) ?: "Waiting"
+            val shortReason = reasons.firstOrNull()?.take(20) ?: "Waiting"
             "NO TRADE • $shortReason"
         }
 
