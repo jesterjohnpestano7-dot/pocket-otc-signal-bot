@@ -118,6 +118,7 @@ object ChartRegionDetector {
         }
         return safeStartY to activity
     }
+
     fun analyze(bitmap: Bitmap): ChartRegion {
         return analyze(bitmap, null)
     }
@@ -134,16 +135,25 @@ object ChartRegionDetector {
             )
         }
 
-        // Mask out top header, bottom time bar, and right BUY/SELL trade panel
+        val isLandscape = bitmap.width > bitmap.height
+
+        // Mask out top header, bottom trade/time panel, and right price axis / BUY-SELL trade panel
         val searchLeft = (bitmap.width * 0.02).toInt()
         val ocrAxisLeft = priceLabels?.minOfOrNull { it.bounds.left }
-        val searchRight = if (ocrAxisLeft != null && ocrAxisLeft > bitmap.width * 0.50) {
-            (ocrAxisLeft - 6).coerceAtMost((bitmap.width * 0.86).toInt())
+        val defaultRight = if (isLandscape) {
+            (bitmap.width * 0.61).toInt()
         } else {
-            (bitmap.width * 0.78).toInt()
+            (bitmap.width * 0.80).toInt()
         }
-        val searchTop = (bitmap.height * 0.11).toInt()
-        val searchBottom = (bitmap.height * 0.89).toInt()
+        val searchRight = if (ocrAxisLeft != null && ocrAxisLeft > bitmap.width * 0.45) {
+            (ocrAxisLeft - 6).coerceAtMost(defaultRight + (bitmap.width * 0.04).toInt())
+        } else {
+            defaultRight
+        }
+
+        // In portrait, exclude the bottom BUY/SELL buttons (y >= 67%); in landscape, exclude bottom time axis (y >= 88%)
+        val searchTop = if (isLandscape) (bitmap.height * 0.14).toInt() else (bitmap.height * 0.13).toInt()
+        val searchBottom = if (isLandscape) (bitmap.height * 0.88).toInt() else (bitmap.height * 0.67).toInt()
 
         val (offsetX, horizontal) = scanHorizontalActivity(
             bitmap, searchLeft, searchRight, searchTop, searchBottom
@@ -246,7 +256,6 @@ object ChartRegionDetector {
                     sumG += g
                     sumB += b
                 } else if (!isCandleColor(p) && (maxCh - minCh) > 45 && maxCh > 90) {
-                    // Bright blue/yellow/purple/cyan pixels (indicator lines/ribbons)
                     clutterCount++
                 }
             }
