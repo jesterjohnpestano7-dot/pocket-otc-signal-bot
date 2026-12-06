@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -64,12 +65,24 @@ class MainActivity : Activity() {
             }
         }
 
-        val scrollView = ScrollView(this)
-        scrollView.setBackgroundColor(backgroundColor)
+        val scrollView = ScrollView(this).apply {
+            setBackgroundColor(backgroundColor)
+            clipToPadding = false
+            setOnApplyWindowInsetsListener { view, insets ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom + dp(24))
+                } else {
+                    @Suppress("DEPRECATION")
+                    view.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom + dp(24))
+                }
+                insets
+            }
+        }
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(28))
+            setPadding(dp(20), dp(20), dp(20), dp(24))
         }
 
         scrollView.addView(layout)
@@ -148,7 +161,7 @@ class MainActivity : Activity() {
 
         addSpace(layout, 20)
 
-        addText(layout, "OTC Analyzer Pro v1.3", 12f, Color.LTGRAY)
+        addText(layout, "OTC Analyzer Pro v2.0", 12f, Color.LTGRAY)
 
         addText(
             layout,
@@ -164,7 +177,6 @@ class MainActivity : Activity() {
             auditText.text = AnalysisLogger.getAuditSummary(this).formattedSummary
         }
     }
-
     private fun requestScreenCapture() {
         if (!Settings.canDrawOverlays(this)) {
             showMessage("Please grant 'Display over other apps' permission first.")
@@ -183,6 +195,7 @@ class MainActivity : Activity() {
         val captureIntent = manager.createScreenCaptureIntent()
         startActivityForResult(captureIntent, requestCode)
     }
+
     @Deprecated("Use of startActivityForResult for screen capture")
     override fun onActivityResult(
         requestCode: Int,
