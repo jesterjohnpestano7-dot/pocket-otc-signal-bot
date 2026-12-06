@@ -1,4 +1,3 @@
-
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
@@ -7,6 +6,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
 
 object PriceAxisOCR {
 
@@ -17,9 +19,42 @@ object PriceAxisOCR {
         val bounds: Rect
     )
 
+    data class PriceScale(
+        val minPrice: Double,
+        val maxPrice: Double,
+        val decimals: Int,
+        val tickStep: Double,
+        val pixelsPerPriceUnit: Double
+    ) {
+        fun yToPrice(y: Float, referenceLabel: PriceLabel): Double {
+            if (pixelsPerPriceUnit <= 0.0) return referenceLabel.price
+            val deltaY = referenceLabel.centerY - y
+            return referenceLabel.price + (deltaY / pixelsPerPriceUnit)
+        }
+
+        fun priceToY(targetPrice: Double, referenceLabel: PriceLabel): Float {
+            if (pixelsPerPriceUnit <= 0.0) return referenceLabel.centerY.toFloat()
+            val deltaPrice = targetPrice - referenceLabel.price
+            return (referenceLabel.centerY - (deltaPrice * pixelsPerPriceUnit)).toFloat()
+        }
+    }
+
+    data class ChartMetadata(
+        val asset: String? = null,
+        val isOtc: Boolean = false,
+        val timeframe: String? = null,
+        val timeframeSeconds: Int? = null,
+        val expiry: String? = null,
+        val expirySeconds: Int? = null,
+        val countdown: String? = null,
+        val countdownSeconds: Int? = null,
+        val priceScale: PriceScale? = null
+    )
+
     data class OCRResult(
         val labels: List<PriceLabel>,
-        val message: String
+        val message: String,
+        val metadata: ChartMetadata = ChartMetadata()
     )
 
     private val recognizer by lazy {
@@ -28,11 +63,26 @@ object PriceAxisOCR {
         )
     }
 
+    private val PAIR_REGEX = Regex(
+        "\\b([A-Z]{2,5})\\s*[/\\-]\\s*([A-Z]{2,5})\\b"
+    )
+    private val COMPACT_FX_REGEX = Regex(
+        "\\b(EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURJPY|GBPJPY|EURGBP|AUDJPY|EURAUD|BTCUSD|ETHUSD|XAUUSD|XAGUSD)\\b"
+    )
+    private val OTC_REGEX = Regex("\\bOTC\\b", RegexOption.IGNORE_CASE)
+
+    private val TIMEFRAME_REGEX = Regex(
+        "^(?:([SMHD])\\s*(\\d{1,2})|(\\d{1,2})\\s*(SEC|MIN|HR|S|M|H))$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val HMS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b")
+    private val MS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2})\\b")
+
     fun analyze(
         bitmap: Bitmap,
         onComplete: (OCRResult) -> Unit
     ) {
-
         if (
             bitmap.isRecycled ||
             bitmap.width < 100 ||
@@ -40,104 +90,165 @@ object PriceAxisOCR {
         ) {
             onComplete(
                 OCRResult(
-                    emptyList(),
-                    "Image too small"
+                    labels = emptyList(),
+                    message = "Image too small"
                 )
             )
             return
         }
 
-        // Focus on the right-side price axis.
-        val startX = bitmap.width * 78 / 100
-        val endX = bitmap.width * 99 / 100
-        val startY = bitmap.height * 10 / 100
-        val endY = bitmap.height * 85 / 100
-
-        val crop = Bitmap.createBitmap(
-            bitmap,
-            startX,
-            startY,
-            endX - startX,
-            endY - startY
-        )
-
-        val image = InputImage.fromBitmap(crop, 0)
+        val width = bitmap.width
+        val height = bitmap.height
+        val image = InputImage.fromBitmap(bitmap, 0)
 
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
-
-                val labels = extractLabels(
-                    visionText,
-                    startX,
-                    startY
-                )
-
-                onComplete(
-                    OCRResult(
-                        labels = labels,
-                        message = if (labels.isNotEmpty()) {
-                            "Price labels detected: ${labels.size}"
-                        } else {
-                            "No price labels recognized"
-                        }
-                    )
-                )
-
-                crop.recycle()
+                val result = parseVisionText(visionText, width, height)
+                onComplete(result)
             }
             .addOnFailureListener {
-
                 onComplete(
                     OCRResult(
-                        emptyList(),
-                        "OCR recognition failed"
+                        labels = emptyList(),
+                        message = "OCR recognition failed"
                     )
                 )
-
-                crop.recycle()
             }
     }
 
-    private fun extractLabels(
+    private fun parseVisionText(
         visionText: Text,
-        offsetX: Int,
-        offsetY: Int
-    ): List<PriceLabel> {
+        screenWidth: Int,
+        screenHeight: Int
+    ): OCRResult {
+        val rawPriceLabels = mutableListOf<PriceLabel>()
+        val topLeftCandidates = mutableListOf<Pair<Rect, String>>()
+        val topBarCandidates = mutableListOf<Pair<Rect, String>>()
+        val rightPanelCandidates = mutableListOf<Pair<Rect, String>>()
+        val chartTimerCandidates = mutableListOf<Pair<Rect, String>>()
 
-        val labels = mutableListOf<PriceLabel>()
+        val priceAxisMinX = (screenWidth * 0.74).toInt()
+        val priceAxisMinY = (screenHeight * 0.08).toInt()
+        val priceAxisMaxY = (screenHeight * 0.88).toInt()
+
+        val topBarMaxY = (screenHeight * 0.16).toInt()
+        val topLeftMaxX = (screenWidth * 0.48).toInt()
+        val rightPanelMinX = (screenWidth * 0.76).toInt()
 
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
-
                 val bounds = line.boundingBox ?: continue
-                val cleaned = line.text
-                    .trim()
-                    .replace(" ", "")
-                    .replace(",", ".")
+                val text = line.text.trim()
+                if (text.isEmpty()) continue
 
-                val match = Regex(
-                    "^\\d{1,7}(?:\\.\\d{1,8})?$"
-                ).matchEntire(cleaned) ?: continue
+                val cx = bounds.centerX()
+                val cy = bounds.centerY()
 
-                val price = match.value.toDoubleOrNull()
-                    ?: continue
+                if (cx >= priceAxisMinX && cy in priceAxisMinY..priceAxisMaxY) {
+                    parsePriceLine(text, bounds)?.let { rawPriceLabels.add(it) }
+                }
 
-                labels.add(
-                    PriceLabel(
-                        text = line.text,
-                        price = price,
-                        centerY = offsetY + bounds.centerY(),
-                        bounds = Rect(
-                            bounds.left + offsetX,
-                            bounds.top + offsetY,
-                            bounds.right + offsetX,
-                            bounds.bottom + offsetY
-                        )
-                    )
-                )
+                if (cy <= topBarMaxY && cx <= topLeftMaxX) {
+                    topLeftCandidates.add(bounds to text)
+                }
+
+                if (cy <= topBarMaxY) {
+                    topBarCandidates.add(bounds to text)
+                }
+
+                if (cx >= rightPanelMinX) {
+                    rightPanelCandidates.add(bounds to text)
+                }
+
+                if (cy > topBarMaxY && cx < rightPanelMinX) {
+                    chartTimerCandidates.add(bounds to text)
+                }
             }
         }
 
-        return labels.sortedBy { it.centerY }
+        val sortedLabels = rawPriceLabels.sortedBy { it.centerY }
+        val validatedLabels = filterConsistentPriceLabels(sortedLabels)
+        val priceScale = computePriceScale(validatedLabels)
+
+        val (asset, isOtc) = extractAssetAndOtc(topLeftCandidates)
+        val (timeframe, timeframeSec) = extractTimeframe(topBarCandidates)
+        val (expiry, expirySec) = extractExpiry(rightPanelCandidates, topBarCandidates)
+        val (countdown, countdownSec) = extractCountdown(
+            chartTimerCandidates,
+            rightPanelCandidates,
+            expiry
+        )
+
+        val metadata = ChartMetadata(
+            asset = asset,
+            isOtc = isOtc,
+            timeframe = timeframe,
+            timeframeSeconds = timeframeSec,
+            expiry = expiry,
+            expirySeconds = expirySec,
+            countdown = countdown,
+            countdownSeconds = countdownSec,
+            priceScale = priceScale
+        )
+
+        val summaryParts = mutableListOf<String>()
+        if (asset != null) {
+            summaryParts.add(if (isOtc) "$asset OTC" else asset)
+        }
+        if (timeframe != null) {
+            summaryParts.add(timeframe)
+        }
+        summaryParts.add("Prices: ${validatedLabels.size}")
+
+        val message = if (validatedLabels.isNotEmpty() || asset != null) {
+            summaryParts.joinToString(" | ")
+        } else {
+            "No chart elements recognized"
+        }
+
+        return OCRResult(
+            labels = validatedLabels,
+            message = message,
+            metadata = metadata
+        )
+    }
+    private fun extractCountdown(
+        chartTimerCandidates: List<Pair<Rect, String>>,
+        rightPanelCandidates: List<Pair<Rect, String>>,
+        detectedExpiry: String?
+    ): Pair<String?, Int?> {
+        for ((_, raw) in chartTimerCandidates) {
+            MS_TIMER_REGEX.find(raw)?.let { match ->
+                val value = match.value
+                if (value == detectedExpiry) return@let
+                val m = match.groupValues[1].toIntOrNull() ?: 0
+                val s = match.groupValues[2].toIntOrNull() ?: 0
+                if (m < 60 && s < 60) {
+                    val totalSec = m * 60 + s
+                    if (totalSec in 1..3599) {
+                        return value to totalSec
+                    }
+                }
+            }
+        }
+
+        for ((_, raw) in rightPanelCandidates) {
+            MS_TIMER_REGEX.find(raw)?.let { match ->
+                val value = match.value
+                if (value == detectedExpiry || (detectedExpiry != null && detectedExpiry.endsWith(value))) {
+                    return@let
+                }
+                val m = match.groupValues[1].toIntOrNull() ?: 0
+                val s = match.groupValues[2].toIntOrNull() ?: 0
+                if (m < 60 && s < 60) {
+                    val totalSec = m * 60 + s
+                    if (totalSec in 1..3599) {
+                        return value to totalSec
+                    }
+                }
+            }
+        }
+
+        return null to null
     }
 }
