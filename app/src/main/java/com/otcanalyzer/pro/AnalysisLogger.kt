@@ -116,6 +116,7 @@ object AnalysisLogger {
                 val file = File(appContext.filesDir, FILE_NAME)
                 var lastAsset = assetOverride ?: "Unknown"
                 var lastTf = timeframeOverride ?: "M1"
+                var lastExpiry = "1m"
                 var lastDir = "UNKNOWN"
                 var lastScore = 0
 
@@ -129,16 +130,17 @@ object AnalysisLogger {
                         val prevJson = JSONObject(lastSignalLine)
                         if (assetOverride == null) lastAsset = prevJson.optString("asset", lastAsset)
                         if (timeframeOverride == null) lastTf = prevJson.optString("timeframe", lastTf)
+                        lastExpiry = prevJson.optString("expiry", lastExpiry)
                         lastDir = prevJson.optString("direction", lastDir)
                         lastScore = prevJson.optInt("score", 0)
                     }
                 }
-
                 val record = JSONObject().apply {
                     put("timestamp", System.currentTimeMillis())
                     put("type", "OUTCOME")
                     put("asset", lastAsset)
                     put("timeframe", lastTf)
+                    put("expiry", lastExpiry)
                     put("direction", lastDir)
                     put("score", lastScore)
                     put("outcome", outcomeLabel)
@@ -163,15 +165,27 @@ object AnalysisLogger {
             var totalSignals = 0
             var wins = 0
             var losses = 0
+            val pairStats = linkedMapOf<String, IntArray>()
+            val expiryStats = linkedMapOf<String, IntArray>()
 
             for (line in file.readLines()) {
                 if (line.isBlank()) continue
                 val obj = JSONObject(line)
                 val type = obj.optString("type", "SCAN")
                 if (type == "OUTCOME") {
-                    when (obj.optString("outcome")) {
-                        "WIN" -> wins++
-                        "LOSS" -> losses++
+                    val isWin = obj.optString("outcome") == "WIN"
+                    val isLoss = obj.optString("outcome") == "LOSS"
+                    if (isWin) wins++ else if (isLoss) losses++
+
+                    if (isWin || isLoss) {
+                        val asset = obj.optString("asset", "Unknown")
+                        val pArr = pairStats.getOrPut(asset) { intArrayOf(0, 0) }
+                        if (isWin) pArr[0]++ else pArr[1]++
+
+                        val rawExp = obj.optString("expiry", "1m")
+                        val expKey = if (rawExp == "00:01:00") "1m" else if (rawExp == "00:03:00") "3m" else rawExp
+                        val eArr = expiryStats.getOrPut(expKey) { intArrayOf(0, 0) }
+                        if (isWin) eArr[0]++ else eArr[1]++
                     }
                 } else {
                     totalScans++
@@ -184,11 +198,27 @@ object AnalysisLogger {
 
             val graded = wins + losses
             val winRate = if (graded > 0) (wins * 100.0) / graded else 0.0
-            val formatted = String.format(
-                Locale.US,
-                "Demo Audit: %dW / %dL (%.1f%% WR) | Signals: %d",
-                wins, losses, winRate, totalSignals
-            )
+
+            val topPairs = pairStats.entries
+                .filter { it.key != "Unknown" && (it.value[0] + it.value[1]) > 0 }
+                .sortedByDescending { it.value[0] + it.value[1] }
+                .take(3)
+                .joinToString(" • ") { (pair, wl) ->
+                    val wr = (wl[0] * 100) / (wl[0] + wl[1])
+                    "$pair: $wr% (${wl[0]}W/${wl[1]}L)"
+                }
+
+            val expBreakdown = expiryStats.entries
+                .filter { (it.value[0] + it.value[1]) > 0 }
+                .joinToString(" | ") { (exp, wl) ->
+                    val wr = (wl[0] * 100) / (wl[0] + wl[1])
+                    "$exp: $wr% (${wl[0]}W/${wl[1]}L)"
+                }
+
+            val sb = StringBuilder()
+            sb.append(String.format(Locale.US, "Overall: %dW / %dL (%.1f%% WR) • Signals: %d", wins, losses, winRate, totalSignals))
+            if (expBreakdown.isNotEmpty()) sb.append("\nExpiry: $expBreakdown")
+            if (topPairs.isNotEmpty()) sb.append("\nPairs: $topPairs")
 
             AuditSummary(
                 totalScans = totalScans,
@@ -196,7 +226,7 @@ object AnalysisLogger {
                 wins = wins,
                 losses = losses,
                 winRatePercent = winRate,
-                formattedSummary = formatted
+                formattedSummary = sb.toString()
             )
         } catch (e: Exception) {
             AuditSummary(0, 0, 0, 0, 0.0, "Audit read error")
@@ -234,15 +264,16 @@ object AnalysisLogger {
                 val type = obj.optString("type", "SCAN")
                 val asset = obj.optString("asset", "?")
                 val tf = obj.optString("timeframe", "?")
+                val exp = obj.optString("expiry", "1m")
                 val dir = obj.optString("direction", "NO_TRADE")
                 val score = obj.optInt("score", 0)
 
                 if (type == "OUTCOME") {
                     val outcome = obj.optString("outcome", "?")
-                    "[$timeStr] $outcome — $asset ($tf) $dir"
+                    "[$timeStr] $outcome — $asset ($tf→$exp) $dir"
                 } else {
                     val ms = obj.optLong("processingMs", 0L)
-                    "[$timeStr] $asset $tf → $dir ($score/100, ${ms}ms)"
+                    "[$timeStr] $asset $tf→$exp • $dir ($score/100, ${ms}ms)"
                 }
             } catch (e: Exception) {
                 null
