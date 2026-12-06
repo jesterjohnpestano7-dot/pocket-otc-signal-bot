@@ -203,28 +203,40 @@ class ChartCaptureService : Service() {
         currentCaptureDensity = density
 
         try {
-            imageReader?.setOnImageAvailableListener(null, null)
-            virtualDisplay?.release()
-            imageReader?.close()
+            val oldReader = imageReader
+            oldReader?.setOnImageAvailableListener(null, null)
 
-            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            imageReader?.setOnImageAvailableListener(
+            val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            newReader.setOnImageAvailableListener(
                 { reader -> processLatestImage(reader) },
                 captureHandler
             )
-            virtualDisplay = mediaProjection?.createVirtualDisplay(
-                "OTCAnalyzerCapture",
-                width,
-                height,
-                density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader?.surface,
-                null,
-                captureHandler
-            )
+
+            val vd = virtualDisplay
+            if (vd != null) {
+                // Resize in-place! Calling release() + createVirtualDisplay() kills MediaProjection on Android 14+
+                vd.resize(width, height, density)
+                vd.surface = newReader.surface
+            } else {
+                virtualDisplay = mediaProjection?.createVirtualDisplay(
+                    "OTCAnalyzerCapture",
+                    width,
+                    height,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    newReader.surface,
+                    null,
+                    captureHandler
+                )
+            }
+
+            imageReader = newReader
+            oldReader?.close()
+
             lastCountdownSeconds = -1
             FloatingAnalyzerOverlay.onOrientationChanged(this)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            updateNotification("Rotation resize error: ${e.message}")
         }
     }
 
@@ -307,7 +319,6 @@ class ChartCaptureService : Service() {
             image?.close()
         }
     }
-
     private fun captureCleanGear2Frame(
         fallbackBitmap: Bitmap,
         isManualTrigger: Boolean
