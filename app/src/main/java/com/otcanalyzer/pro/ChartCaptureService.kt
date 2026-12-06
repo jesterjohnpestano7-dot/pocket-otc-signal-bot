@@ -227,6 +227,7 @@ class ChartCaptureService : Service() {
         }
     }
 
+
     private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
         var fullBitmap: Bitmap? = null
@@ -239,7 +240,6 @@ class ChartCaptureService : Service() {
                 return
             }
 
-            // Detect Portrait <-> Landscape rotation and rebuild VirtualDisplay if needed
             val (latestW, latestH, _) = queryDisplayMetrics()
             if (latestW != currentCaptureWidth || latestH != currentCaptureHeight) {
                 image.close()
@@ -308,11 +308,6 @@ class ChartCaptureService : Service() {
         }
     }
 
-    /**
-     * Self-Occlusion Protection:
-     * Hides the floating HUD briefly so MediaProjection captures an unobstructed chart frame,
-     * then restores the HUD right as Gear 2 starts analyzing.
-     */
     private fun captureCleanGear2Frame(
         fallbackBitmap: Bitmap,
         isManualTrigger: Boolean
@@ -351,6 +346,7 @@ class ChartCaptureService : Service() {
             }
         }, 65L)
     }
+
 
     private fun runGear1EcoWatchdog(fullBitmap: Bitmap) {
         val quarterW = (fullBitmap.width / 4).coerceAtLeast(120)
@@ -397,21 +393,174 @@ class ChartCaptureService : Service() {
                 val statusMsg = when {
                     inCooldown -> "Cooldown active • Next candle ${meta.countdown ?: ""}"
                     alreadyTriggeredThisCandle -> "Candle locked • Next candle ${meta.countdown ?: ""}"
-                    else -> "Gear 1 (${lastKnownPair} $lastKnownTimeframe) • Close in ${meta.countdown}"
+                    else -> "Gear 1 ($lastKnownPair $lastKnownTimeframe) • Close in ${meta.countdown}"
                 }
                 updateNotification(statusMsg)
             }
         }
     }
 
-    private fun loadHistoryRecords(context: Context) {
-        val audit = AnalysisLogger.getAuditSummary(context)
-        val formattedLogs = AnalysisLogger.readFormattedLogs(context, 12)
+    private fun runGear2FullAnalysis(
+        fullBitmap: Bitmap,
+        isManualTrigger: Boolean
+    ) {
+        val analysisStartTime = System.currentTimeMillis()
 
-        drawerTitle?.text = audit.formattedSummary
-        historyText?.text = if (formattedLogs.isEmpty()) {
-            "No saved analyses yet.\nTap SCAN or let AUTO trigger at 00:03."
-        } else {
-            formattedLogs.joinToString("\n──────────\n")
+        val qualityResult = ChartQualityDetector.analyze(fullBitmap)
+        if (!qualityResult.isReadable) {
+            fullBitmap.recycle()
+            isProcessingFrame = false
+            FloatingAnalyzerOverlay.updateSignal(
+                pair = lastKnownPair,
+                timeframe = lastKnownTimeframe,
+                expiry = lastKnownExpiry,
+                action = "NO_TRADE",
+                score = 0,
+                countdown = "--:--",
+                reasons = listOf("Image quality: ${qualityResult.message}")
+            )
+            updateNotification("Quality blocked: ${qualityResult.message}")
+            return
+        }
+
+        PriceAxisOCR.analyze(fullBitmap) { ocrResult ->
+            try {
+                val meta = ocrResult.metadata
+                val pair = when {
+                    meta.asset != null && meta.isOtc -> "${meta.asset} OTC"
+                    meta.asset != null -> meta.asset
+                    else -> lastKnownPair
+                }
+                val tf = meta.timeframe ?: lastKnownTimeframe
+                val exp = meta.expiry ?: lastKnownExpiry
+                val cd = meta.countdown ?: "00:00"
+
+                lastKnownPair = pair
+                lastKnownTimeframe = tf
+                lastKnownExpiry = exp
+
+                val scaleResult = VerticalScaleDetector.calibrate(fullBitmap, ocrResult)
+                val regionResult = ChartRegionDetector.analyze(fullBitmap, ocrResult.labels)
+                val candleResult = CandleColorDetector.reconstructCandles(
+                    bitmap = fullBitmap,
+                    chartRegion = regionResult,
+                    ruler = scaleResult.ruler
+                )
+
+                val candleBars = candleResult.candles.map { CandleBar.fromReconstructed(it) }
+                val isLiveEdge = isManualTrigger || (scaleResult.liveEdge?.isAtLiveEdge == true)
+
+                val decision = SignalEngine.evaluate(
+                    candles = candleBars,
+                    metadata = meta,
+                    isLiveEdge = isLiveEdge,
+                    isCleanChart = regionResult.isCleanChart
+                )
+
+                val elapsedMs = System.currentTimeMillis() - analysisStartTime
+
+                if (decision.isActionable) {
+                    if (!isManualTrigger) {
+                        lastActionableSignalTime = System.currentTimeMillis()
+                    }
+                    AlertFeedback.notifySignal(
+                        context = this,
+                        isBuy = decision.direction == TradeDirection.BUY
+                    )
+                }
+
+                FloatingAnalyzerOverlay.updateSignal(
+                    pair = pair,
+                    timeframe = tf,
+                    expiry = exp,
+                    action = decision.direction.name,
+                    score = decision.score,
+                    countdown = cd,
+                    reasons = decision.reasons
+                )
+
+                AnalysisLogger.logDecision(
+                    context = this,
+                    decision = decision,
+                    processingMs = elapsedMs,
+                    scaleSummary = scaleResult.message,
+                    candleSummary = candleResult.message
+                )
+
+                val notifText = if (decision.isActionable) {
+                    "SIGNAL: ${decision.direction.name} ${decision.score}% ($pair $tf) [${elapsedMs}ms]"
+                } else {
+                    "NO TRADE ($pair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
+                }
+                updateNotification(notifText)
+            } catch (e: Exception) {
+                updateNotification("Gear 2 error: ${e.message}")
+            } finally {
+                fullBitmap.recycle()
+                isProcessingFrame = false
+            }
         }
     }
+
+    private fun buildNotification(message: String): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        return builder
+            .setContentTitle("OTC Analyzer Pro")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(message: String) {
+        notificationManager?.notify(NOTIFICATION_ID, buildNotification(message))
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Chart Screen Capture",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    override fun onDestroy() {
+        FloatingAnalyzerOverlay.setAnalyzeAction(null)
+        FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
+        FloatingAnalyzerOverlay.setDemoOutcomeAction(null)
+        FloatingAnalyzerOverlay.hide()
+
+        imageReader?.setOnImageAvailableListener(null, null)
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        captureThread?.quitSafely()
+
+        virtualDisplay = null
+        imageReader = null
+        mediaProjection = null
+        captureHandler = null
+        captureThread = null
+
+        super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+
+
