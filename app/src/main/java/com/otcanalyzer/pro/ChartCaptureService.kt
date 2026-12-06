@@ -55,6 +55,8 @@ class ChartCaptureService : Service() {
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_DEFAULT_TIMEFRAME = "default_timeframe"
+        const val EXTRA_DEFAULT_EXPIRY = "default_expiry"
 
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
@@ -70,6 +72,13 @@ class ChartCaptureService : Service() {
         if (intent == null) {
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        intent.getStringExtra(EXTRA_DEFAULT_TIMEFRAME)?.takeIf { it.isNotBlank() }?.let {
+            lastKnownTimeframe = it
+        }
+        intent.getStringExtra(EXTRA_DEFAULT_EXPIRY)?.takeIf { it.isNotBlank() }?.let {
+            lastKnownExpiry = it
         }
 
         createNotificationChannel()
@@ -214,7 +223,6 @@ class ChartCaptureService : Service() {
 
             val vd = virtualDisplay
             if (vd != null) {
-                // Resize in-place! Calling release() + createVirtualDisplay() kills MediaProjection on Android 14+
                 vd.resize(width, height, density)
                 vd.surface = newReader.surface
             } else {
@@ -319,6 +327,7 @@ class ChartCaptureService : Service() {
             image?.close()
         }
     }
+
     private fun captureCleanGear2Frame(
         fallbackBitmap: Bitmap,
         isManualTrigger: Boolean
