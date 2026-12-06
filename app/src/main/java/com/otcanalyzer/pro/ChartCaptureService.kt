@@ -1,4 +1,3 @@
-
 package com.otcanalyzer.pro
 
 import android.app.Notification
@@ -7,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -31,17 +29,23 @@ class ChartCaptureService : Service() {
 
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
-
     private var notificationManager: NotificationManager? = null
-private var lastAnalysisTime = 0L
 
-@Volatile
-private var analyzeRequested = false
-@Volatile
-private var analysisResultVisible = false
+    @Volatile
+    private var manualScanRequested = false
 
-private var previousGeometry: ChartGeometryMonitor.GeometrySnapshot? = null
-private var geometryStableFrames = 0
+    @Volatile
+    private var isProcessingFrame = false
+
+    private var lastGear1WatchdogTime = 0L
+    private var lastCountdownSeconds = -1
+    private var candleEpochId = 0L
+    private var lastTriggeredEpochId = -1L
+    private var lastActionableSignalTime = 0L
+
+    private var lastKnownPair = "OTC PAIR"
+    private var lastKnownTimeframe = "M1"
+    private var lastKnownExpiry = "00:01:00"
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -49,6 +53,8 @@ private var geometryStableFrames = 0
 
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
+        private const val GEAR1_INTERVAL_MS = 1000L
+        private const val SIGNAL_COOLDOWN_MS = 180_000L // 3-minute cooldown after actionable signal
     }
 
     override fun onStartCommand(
@@ -56,40 +62,27 @@ private var geometryStableFrames = 0
         flags: Int,
         startId: Int
     ): Int {
-
         if (intent == null) {
             stopSelf()
             return START_NOT_STICKY
         }
 
         createNotificationChannel()
-
         notificationManager =
-            getSystemService(Context.NOTIFICATION_SERVICE)
-                as NotificationManager
+            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Starting screen capture...")
+            buildNotification("Starting OTC Pro capture...")
         )
 
-        val resultCode = intent.getIntExtra(
-            EXTRA_RESULT_CODE,
-            0
-        )
-
-        val resultData =
-            if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(
-                    EXTRA_RESULT_DATA,
-                    Intent::class.java
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra<Intent>(
-                    EXTRA_RESULT_DATA
-                )
-            }
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val resultData = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+        }
 
         if (resultData == null) {
             updateNotification("Screen capture permission missing")
@@ -102,11 +95,7 @@ private var geometryStableFrames = 0
                 Context.MEDIA_PROJECTION_SERVICE
             ) as MediaProjectionManager
 
-            mediaProjection = manager.getMediaProjection(
-                resultCode,
-                resultData
-            )
-
+            mediaProjection = manager.getMediaProjection(resultCode, resultData)
             if (mediaProjection == null) {
                 updateNotification("Could not start screen capture")
                 stopSelf()
@@ -114,24 +103,30 @@ private var geometryStableFrames = 0
             }
 
             startCapture()
-FloatingAnalyzerOverlay.show(this)
+            FloatingAnalyzerOverlay.show(this)
 
-FloatingAnalyzerOverlay.setAnalyzeAction {
-    analyzeRequested = true
+            FloatingAnalyzerOverlay.setAnalyzeAction {
+                manualScanRequested = true
+                updateNotification("Manual scan queued...")
+            }
 
-    FloatingAnalyzerOverlay.update(
-        "BUTTON PRESSED",
-        "Click received",
-        "Waiting for chart frame...",
-        "Analysis queued",
-        "Request received"
-    )
+            FloatingAnalyzerOverlay.setAutoModeChangedAction { enabled ->
+                updateNotification(
+                    if (enabled) "Gear 1 Watchdog active (1s eco scan)"
+                    else "Auto-scan paused (Manual mode)"
+                )
+            }
 
-    updateNotification("Analysis requested. Waiting for fresh chart frame...")
-}
+            FloatingAnalyzerOverlay.setDemoOutcomeAction { isWin ->
+                AnalysisLogger.recordDemoOutcome(
+                    context = this,
+                    isWin = isWin,
+                    assetOverride = lastKnownPair,
+                    timeframeOverride = lastKnownTimeframe
+                )
+            }
 
-updateNotification("Screen capture active. Waiting for analysis...")
-
+            updateNotification("Gear 1 Watchdog active (1s eco scan)")
         } catch (e: Exception) {
             updateNotification("Capture error: ${e.message}")
             stopSelf()
@@ -141,16 +136,11 @@ updateNotification("Screen capture active. Waiting for analysis...")
     }
 
     private fun startCapture() {
-
         val metrics = DisplayMetrics()
-
-        val windowManager = getSystemService(
-            Context.WINDOW_SERVICE
-        ) as android.view.WindowManager
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
 
         @Suppress("DEPRECATION")
         val display = windowManager.defaultDisplay
-
         @Suppress("DEPRECATION")
         display.getRealMetrics(metrics)
 
@@ -158,15 +148,8 @@ updateNotification("Screen capture active. Waiting for analysis...")
         val height = metrics.heightPixels
         val density = metrics.densityDpi
 
-        captureThread = HandlerThread(
-            "OTCChartCapture"
-        ).apply {
-            start()
-        }
-
-        captureHandler = Handler(
-            captureThread!!.looper
-        )
+        captureThread = HandlerThread("OTCChartCapture").apply { start() }
+        captureHandler = Handler(captureThread!!.looper)
 
         imageReader = ImageReader.newInstance(
             width,
@@ -176,9 +159,7 @@ updateNotification("Screen capture active. Waiting for analysis...")
         )
 
         imageReader?.setOnImageAvailableListener(
-            { reader ->
-                processLatestImage(reader)
-            },
+            { reader -> processLatestImage(reader) },
             captureHandler
         )
 
@@ -203,51 +184,48 @@ updateNotification("Screen capture active. Waiting for analysis...")
         )
     }
 
-    private fun processLatestImage(
-        reader: ImageReader
-    ) {
-
+    private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
-        var bitmap: Bitmap? = null
+        var fullBitmap: Bitmap? = null
         var paddedBitmap: Bitmap? = null
 
         try {
             image = reader.acquireLatestImage() ?: return
 
+            if (isProcessingFrame) {
+                return
+            }
+
             val now = System.currentTimeMillis()
+            val isManual = manualScanRequested
+            val isAuto = FloatingAnalyzerOverlay.isAutoScanEnabled()
 
-            if (!analyzeRequested && now - lastAnalysisTime < 1000) {
-    return
-}
-
-lastAnalysisTime = now
+            // Throttle Gear 1 watchdog to 1 frame per second unless manual SCAN was pressed
+            if (!isManual) {
+                if (!isAuto || now - lastGear1WatchdogTime < GEAR1_INTERVAL_MS) {
+                    return
+                }
+                lastGear1WatchdogTime = now
+            }
 
             val plane = image.planes[0]
             val buffer = plane.buffer
-
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-
             if (pixelStride <= 0) return
 
-            val rowPadding = max(
-                0,
-                rowStride - pixelStride * image.width
-            )
-
-            val paddedWidth =
-                image.width + rowPadding / pixelStride
+            val rowPadding = max(0, rowStride - pixelStride * image.width)
+            val paddedWidth = image.width + rowPadding / pixelStride
 
             paddedBitmap = Bitmap.createBitmap(
                 paddedWidth,
                 image.height,
                 Bitmap.Config.ARGB_8888
             )
-
             buffer.rewind()
             paddedBitmap.copyPixelsFromBuffer(buffer)
 
-            bitmap = Bitmap.createBitmap(
+            fullBitmap = Bitmap.createBitmap(
                 paddedBitmap,
                 0,
                 0,
@@ -255,144 +233,189 @@ lastAnalysisTime = now
                 image.height
             )
 
-            val currentBitmap = bitmap ?: return
+            paddedBitmap.recycle()
+            paddedBitmap = null
 
-if (analyzeRequested) {
+            val frameForPipeline = fullBitmap ?: return
+            fullBitmap = null // Ownership transferred to async OCR pipeline
 
-    
-val analysisStartTime = System.currentTimeMillis()
-    val result = ChartQualityDetector.analyze(currentBitmap)
-    val zoomResult = ChartZoomDetector.analyze(currentBitmap)
-    val scaleResult = VerticalScaleDetector.analyze(currentBitmap)
-    val candleResult = CandleColorDetector.analyze(currentBitmap)
-    val regionResult = ChartRegionDetector.analyze(currentBitmap)
-
-        val message = if (result.isReadable) {
-        "Quality OK | Region: ${regionResult.message} | Zoom: ${zoomResult.message} | Scale: ${scaleResult.message}"
-    } else {
-        "Image quality failed: ${result.message} | Region: ${regionResult.message}"
-    }
-
-    val averageWidth =
-        if (candleResult.candidates.isNotEmpty()) {
-            candleResult.candidates.map { it.width }.average().toInt()
-        } else {
-            0
-        }
-
-    val averageHeight =
-        if (candleResult.candidates.isNotEmpty()) {
-            candleResult.candidates.map { it.height }.average().toInt()
-        } else {
-            0
-        }
-
-    val leftEdgeCount =
-        candleResult.candidates.count {
-            it.left <= currentBitmap.width / 20 + 2
-        }
-
-        val regionSummary = if (regionResult.isValid) {
-        "Region:${regionResult.left},${regionResult.top}-${regionResult.right},${regionResult.bottom}"
-    } else {
-        regionResult.message
-    }
-
-    val candleSummary =
-        "G:${candleResult.greenCount} R:${candleResult.redCount} | Avg:${averageWidth}x${averageHeight} | Left:$leftEdgeCount | Occupied:${candleResult.occupiedWidthPercent}% | $regionSummary"
-
-    PriceAxisOCR.analyze(currentBitmap) { ocrResult ->
-
-        val priceSummary = if (ocrResult.labels.isNotEmpty()) {
-            ocrResult.labels.take(6).joinToString(" | ") {
-                "${it.text} (Y:${it.centerY})"
+            if (isManual) {
+                manualScanRequested = false
+                isProcessingFrame = true
+                runGear2FullAnalysis(frameForPipeline, isManualTrigger = true)
+            } else {
+                isProcessingFrame = true
+                runGear1EcoWatchdog(frameForPipeline)
             }
-        } else {
-            ocrResult.message
-        }
-
-        FloatingAnalyzerOverlay.update(
-            if (result.isReadable) "OK" else result.message,
-            zoomResult.message,
-            scaleResult.message,
-            candleSummary,
-            "OCR: $priceSummary"
-        )
-
-        updateNotification(
-            "Chart analysis | OCR: ${ocrResult.labels.size} price labels"
-        )
-AnalysisLogger.log(
-    this,
-    AnalysisLogger.AnalysisEntry(
-        quality = if (result.isReadable) "OK" else result.message,
-        zoom = zoomResult.message,
-        scale = scaleResult.message,
-        candleSummary = candleSummary,
-        regionSummary = regionSummary,
-        ocrSummary = priceSummary,
-        processingMs = System.currentTimeMillis() - analysisStartTime,
-        status = "Completed"
-    )
-)
-    }
-
-    
-   
-
-analyzeRequested = false
-analysisResultVisible = true
-
-} else if (!analysisResultVisible) {
-
-    
-
-    val geometry = ChartGeometryMonitor.analyze(currentBitmap)
-
-    val previous = previousGeometry
-
-val changed = previous != null &&
-    ChartGeometryMonitor.hasChanged(previous, geometry)
-
-if (!geometry.isValid || changed) {
-    geometryStableFrames = 0
-} else {
-    geometryStableFrames++
-}
-
-previousGeometry = geometry
-
-    val status = when {
-    !geometry.isValid -> geometry.message
-    changed -> "Chart geometry changed"
-    geometryStableFrames < 3 -> "Checking chart stability"
-    else -> "Chart geometry stable"
-}
-
-        FloatingAnalyzerOverlay.update(
-        "Monitoring",
-        status,
-        "Full analysis: press ANALYZE",
-        "Activity: ${geometry.horizontalActivity} | Spacing estimate: ${geometry.estimatedColumnSpacing}",
-        "Waiting for full analysis"
-    )
-
-    updateNotification(status)
-}
-
         } catch (e: Exception) {
+            isProcessingFrame = false
             updateNotification("Image processing error")
         } finally {
-            bitmap?.recycle()
+            fullBitmap?.recycle()
             paddedBitmap?.recycle()
             image?.close()
         }
     }
 
-    private fun buildNotification(
-        message: String
-    ): Notification {
+    /**
+     * Gear 1 (1-Second Eco Watchdog):
+     * Scales frame to 1/4 resolution to check the candle countdown timer with minimal CPU/battery.
+     * Shifts into Gear 2 automatically when countdown hits <= 3s (or <= 2s on < 60s turbo candles).
+     */
+    private fun runGear1EcoWatchdog(fullBitmap: Bitmap) {
+        val quarterW = (fullBitmap.width / 4).coerceAtLeast(120)
+        val quarterH = (fullBitmap.height / 4).coerceAtLeast(120)
+        val quarterBitmap = Bitmap.createScaledBitmap(fullBitmap, quarterW, quarterH, false)
 
+        PriceAxisOCR.analyze(quarterBitmap) { ocrResult ->
+            quarterBitmap.recycle()
+
+            val meta = ocrResult.metadata
+            val countdownSec = meta.countdownSeconds
+            val tfSec = meta.timeframeSeconds ?: 60
+
+            if (meta.asset != null) {
+                lastKnownPair = if (meta.isOtc) "${meta.asset} OTC" else meta.asset
+            }
+            if (meta.timeframe != null) lastKnownTimeframe = meta.timeframe
+            if (meta.expiry != null) lastKnownExpiry = meta.expiry
+
+            if (countdownSec == null) {
+                fullBitmap.recycle()
+                isProcessingFrame = false
+                updateNotification("Gear 1: Waiting for live chart timer...")
+                return@analyze
+            }
+
+            // Detect new candle epoch when countdown jumps upward (e.g., 00:01 -> 00:59)
+            if (lastCountdownSeconds != -1 && countdownSec > lastCountdownSeconds + 3) {
+                candleEpochId++
+            }
+            lastCountdownSeconds = countdownSec
+
+            val triggerThreshold = if (tfSec < 60) 2 else 3
+            val alreadyTriggeredThisCandle = (candleEpochId == lastTriggeredEpochId)
+            val now = System.currentTimeMillis()
+            val inCooldown = (now - lastActionableSignalTime) < SIGNAL_COOLDOWN_MS
+
+            if (countdownSec <= triggerThreshold && !alreadyTriggeredThisCandle && !inCooldown) {
+                lastTriggeredEpochId = candleEpochId
+                updateNotification("Gear 2: Candle closing (${meta.countdown}) — running full scan...")
+                runGear2FullAnalysis(fullBitmap, isManualTrigger = false)
+            } else {
+                fullBitmap.recycle()
+                isProcessingFrame = false
+                val statusMsg = when {
+                    inCooldown -> "Cooldown active • Next candle ${meta.countdown ?: ""}"
+                    alreadyTriggeredThisCandle -> "Candle locked • Next candle ${meta.countdown ?: ""}"
+                    else -> "Gear 1 (${lastKnownPair} $lastKnownTimeframe) • Close in ${meta.countdown}"
+                }
+                updateNotification(statusMsg)
+            }
+        }
+    }
+
+    /**
+     * Gear 2 (Full-Resolution Precision Mode):
+     * Runs OCR -> Linear Ruler -> Chart Region -> Candle Reconstruction -> Indicators -> 15-Rule Engine.
+     */
+    private fun runGear2FullAnalysis(
+        fullBitmap: Bitmap,
+        isManualTrigger: Boolean
+    ) {
+        val analysisStartTime = System.currentTimeMillis()
+
+        val qualityResult = ChartQualityDetector.analyze(fullBitmap)
+        if (!qualityResult.isReadable) {
+            fullBitmap.recycle()
+            isProcessingFrame = false
+            FloatingAnalyzerOverlay.updateSignal(
+                pair = lastKnownPair,
+                timeframe = lastKnownTimeframe,
+                expiry = lastKnownExpiry,
+                action = "NO_TRADE",
+                score = 0,
+                countdown = "--:--",
+                reasons = listOf("Image quality: ${qualityResult.message}")
+            )
+            updateNotification("Quality blocked: ${qualityResult.message}")
+            return
+        }
+
+        PriceAxisOCR.analyze(fullBitmap) { ocrResult ->
+            try {
+                val meta = ocrResult.metadata
+                val pair = when {
+                    meta.asset != null && meta.isOtc -> "${meta.asset} OTC"
+                    meta.asset != null -> meta.asset
+                    else -> lastKnownPair
+                }
+                val tf = meta.timeframe ?: lastKnownTimeframe
+                val exp = meta.expiry ?: lastKnownExpiry
+                val cd = meta.countdown ?: "00:00"
+
+                lastKnownPair = pair
+                lastKnownTimeframe = tf
+                lastKnownExpiry = exp
+
+                val scaleResult = VerticalScaleDetector.calibrate(fullBitmap, ocrResult)
+                val regionResult = ChartRegionDetector.analyze(fullBitmap, ocrResult.labels)
+                val candleResult = CandleColorDetector.reconstructCandles(
+                    bitmap = fullBitmap,
+                    chartRegion = regionResult,
+                    ruler = scaleResult.ruler
+                )
+
+                val candleBars = candleResult.candles.map { CandleBar.fromReconstructed(it) }
+                val isLiveEdge = isManualTrigger || (scaleResult.liveEdge?.isAtLiveEdge == true)
+
+                val decision = SignalEngine.evaluate(
+                    candles = candleBars,
+                    metadata = meta,
+                    isLiveEdge = isLiveEdge,
+                    isCleanChart = regionResult.isCleanChart
+                )
+
+                val elapsedMs = System.currentTimeMillis() - analysisStartTime
+
+                if (decision.isActionable && !isManualTrigger) {
+                    lastActionableSignalTime = System.currentTimeMillis()
+                }
+
+                FloatingAnalyzerOverlay.updateSignal(
+                    pair = pair,
+                    timeframe = tf,
+                    expiry = exp,
+                    action = decision.direction.name,
+                    score = decision.score,
+                    countdown = cd,
+                    reasons = decision.reasons
+                )
+
+                AnalysisLogger.logDecision(
+                    context = this,
+                    decision = decision,
+                    processingMs = elapsedMs,
+                    scaleSummary = scaleResult.message,
+                    candleSummary = candleResult.message
+                )
+
+                val notifText = if (decision.isActionable) {
+                    "SIGNAL: ${decision.direction.name} ${decision.score}% ($pair $tf) [${elapsedMs}ms]"
+                } else {
+                    "NO TRADE ($pair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
+                }
+                updateNotification(notifText)
+            } catch (e: Exception) {
+                updateNotification("Gear 2 error: ${e.message}")
+            } finally {
+                fullBitmap.recycle()
+                isProcessingFrame = false
+            }
+        }
+    }
+
+    private fun buildNotification(message: String): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -408,48 +431,32 @@ previousGeometry = geometry
             .build()
     }
 
-    private fun updateNotification(
-        message: String
-    ) {
-        notificationManager?.notify(
-            NOTIFICATION_ID,
-            buildNotification(message)
-        )
+    private fun updateNotification(message: String) {
+        notificationManager?.notify(NOTIFICATION_ID, buildNotification(message))
     }
 
     private fun createNotificationChannel() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Chart Screen Capture",
                 NotificationManager.IMPORTANCE_LOW
             )
-
-            val manager = getSystemService(
-                NotificationManager::class.java
-            )
-
+            val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
         }
     }
 
     override fun onDestroy() {
-    android.util.Log.d("OTC_ANALYZER", "Service onDestroy called")
-    FloatingAnalyzerOverlay.setAnalyzeAction(null)
-FloatingAnalyzerOverlay.hide()
+        FloatingAnalyzerOverlay.setAnalyzeAction(null)
+        FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
+        FloatingAnalyzerOverlay.setDemoOutcomeAction(null)
+        FloatingAnalyzerOverlay.hide()
 
-        imageReader?.setOnImageAvailableListener(
-            null,
-            null
-        )
-
+        imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         imageReader?.close()
-
         mediaProjection?.stop()
-
         captureThread?.quitSafely()
 
         virtualDisplay = null
@@ -462,11 +469,9 @@ FloatingAnalyzerOverlay.hide()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-    stopSelf()
-    super.onTaskRemoved(rootIntent)
-}
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
 
-override fun onBind(intent: Intent?): IBinder? {
-    return null
-}
+    override fun onBind(intent: Intent?): IBinder? = null
 }
