@@ -50,7 +50,7 @@ class ChartCaptureService : Service() {
 
     private var lastKnownPair = "OTC PAIR"
     private var lastKnownTimeframe = "M1"
-    private var lastKnownExpiry = "00:01:00"
+    private var lastKnownExpiry = "1m"
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -61,7 +61,7 @@ class ChartCaptureService : Service() {
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
         private const val GEAR1_INTERVAL_MS = 1000L
-        private const val SIGNAL_COOLDOWN_MS = 180_000L
+        private const val SIGNAL_COOLDOWN_MS = 30_000L
     }
 
     override fun onStartCommand(
@@ -247,7 +247,6 @@ class ChartCaptureService : Service() {
             updateNotification("Rotation resize error: ${e.message}")
         }
     }
-
     private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
         var fullBitmap: Bitmap? = null
@@ -410,7 +409,7 @@ class ChartCaptureService : Service() {
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 val statusMsg = when {
-                    inCooldown -> "Cooldown active • Next candle ${meta.countdown ?: ""}"
+                    inCooldown -> "Cooldown active (30s) • Next candle ${meta.countdown ?: ""}"
                     alreadyTriggeredThisCandle -> "Candle locked • Next candle ${meta.countdown ?: ""}"
                     else -> "Gear 1 ($lastKnownPair $lastKnownTimeframe) • Close in ${meta.countdown}"
                 }
@@ -418,7 +417,6 @@ class ChartCaptureService : Service() {
             }
         }
     }
-
     private fun runGear2FullAnalysis(
         fullBitmap: Bitmap,
         isManualTrigger: Boolean
@@ -451,12 +449,10 @@ class ChartCaptureService : Service() {
                     else -> lastKnownPair
                 }
                 val tf = meta.timeframe ?: lastKnownTimeframe
-                val exp = meta.expiry ?: lastKnownExpiry
                 val cd = meta.countdown ?: "00:00"
 
                 lastKnownPair = pair
                 lastKnownTimeframe = tf
-                lastKnownExpiry = exp
 
                 val scaleResult = VerticalScaleDetector.calibrate(fullBitmap, ocrResult)
                 val regionResult = ChartRegionDetector.analyze(fullBitmap, ocrResult.labels)
@@ -476,6 +472,8 @@ class ChartCaptureService : Service() {
                     isCleanChart = regionResult.isCleanChart
                 )
 
+                val recommendedExp = decision.expiry
+                lastKnownExpiry = recommendedExp
                 val elapsedMs = System.currentTimeMillis() - analysisStartTime
 
                 if (decision.isActionable) {
@@ -491,7 +489,7 @@ class ChartCaptureService : Service() {
                 FloatingAnalyzerOverlay.updateSignal(
                     pair = pair,
                     timeframe = tf,
-                    expiry = exp,
+                    expiry = recommendedExp,
                     action = decision.direction.name,
                     score = decision.score,
                     countdown = cd,
@@ -507,7 +505,7 @@ class ChartCaptureService : Service() {
                 )
 
                 val notifText = if (decision.isActionable) {
-                    "SIGNAL: ${decision.direction.name} ${decision.score}% ($pair $tf) [${elapsedMs}ms]"
+                    "SIGNAL: ${decision.direction.name} ${decision.score}% ($pair $tf→$recommendedExp) [${elapsedMs}ms]"
                 } else {
                     "NO TRADE ($pair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
                 }
