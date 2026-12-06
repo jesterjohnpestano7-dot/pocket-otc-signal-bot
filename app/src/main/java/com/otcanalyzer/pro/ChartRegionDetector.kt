@@ -1,8 +1,8 @@
-
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 
 object ChartRegionDetector {
 
@@ -17,25 +17,33 @@ object ChartRegionDetector {
         val width: Int,
         val height: Int,
         val confidence: Float,
-        val message: String
-    )
+        val message: String,
+        val isCleanChart: Boolean = true,
+        val backgroundColor: Int = Color.rgb(22, 27, 38)
+    ) {
+        fun toRect(): Rect = Rect(left, top, right, bottom)
+    }
 
-    private fun isCandleColor(pixel: Int): Boolean {
+    internal fun isBullishGreen(pixel: Int): Boolean {
         val red = Color.red(pixel)
         val green = Color.green(pixel)
         val blue = Color.blue(pixel)
+        return green > 95 &&
+            green > red * 1.18 &&
+            green > blue * 1.08
+    }
 
-        val isRed =
-            red > 130 &&
-            red > green * 1.25 &&
-            red > blue * 1.15
+    internal fun isBearishRed(pixel: Int): Boolean {
+        val red = Color.red(pixel)
+        val green = Color.green(pixel)
+        val blue = Color.blue(pixel)
+        return red > 120 &&
+            red > green * 1.22 &&
+            red > blue * 1.12
+    }
 
-        val isGreen =
-            green > 100 &&
-            green > red * 1.20 &&
-            green > blue * 1.10
-
-        return isRed || isGreen
+    private fun isCandleColor(pixel: Int): Boolean {
+        return isBullishGreen(pixel) || isBearishRed(pixel)
     }
 
     private fun countCandlePixels(
@@ -45,9 +53,7 @@ object ChartRegionDetector {
         right: Int,
         bottom: Int
     ): Int {
-
         var count = 0
-
         val startX = left.coerceIn(0, bitmap.width)
         val endX = right.coerceIn(0, bitmap.width)
         val startY = top.coerceIn(0, bitmap.height)
@@ -55,76 +61,72 @@ object ChartRegionDetector {
 
         for (y in startY until endY step SCAN_STEP) {
             for (x in startX until endX step SCAN_STEP) {
-
-                val pixel = bitmap.getPixel(x, y)
-
-                if (isCandleColor(pixel)) {
+                if (isCandleColor(bitmap.getPixel(x, y))) {
                     count++
                 }
             }
         }
-
         return count
     }
 
     private fun scanHorizontalActivity(
         bitmap: Bitmap,
+        startX: Int,
+        endX: Int,
         startY: Int,
         endY: Int
-    ): List<Int> {
-
+    ): Pair<Int, List<Int>> {
         val activity = mutableListOf<Int>()
-
+        val safeStartX = startX.coerceIn(0, bitmap.width)
+        val safeEndX = endX.coerceIn(0, bitmap.width)
         val safeStartY = startY.coerceIn(0, bitmap.height)
         val safeEndY = endY.coerceIn(0, bitmap.height)
 
-        for (x in 0 until bitmap.width step SCAN_STEP) {
-
+        for (x in safeStartX until safeEndX step SCAN_STEP) {
             var count = 0
-
             for (y in safeStartY until safeEndY step SCAN_STEP) {
-
                 if (isCandleColor(bitmap.getPixel(x, y))) {
                     count++
                 }
             }
-
             activity.add(count)
         }
-
-        return activity
+        return safeStartX to activity
     }
 
     private fun scanVerticalActivity(
         bitmap: Bitmap,
         startX: Int,
-        endX: Int
-    ): List<Int> {
-
+        endX: Int,
+        startY: Int,
+        endY: Int
+    ): Pair<Int, List<Int>> {
         val activity = mutableListOf<Int>()
-
         val safeStartX = startX.coerceIn(0, bitmap.width)
         val safeEndX = endX.coerceIn(0, bitmap.width)
+        val safeStartY = startY.coerceIn(0, bitmap.height)
+        val safeEndY = endY.coerceIn(0, bitmap.height)
 
-        for (y in 0 until bitmap.height step SCAN_STEP) {
-
+        for (y in safeStartY until safeEndY step SCAN_STEP) {
             var count = 0
-
             for (x in safeStartX until safeEndX step SCAN_STEP) {
-
                 if (isCandleColor(bitmap.getPixel(x, y))) {
                     count++
                 }
             }
-
             activity.add(count)
         }
-
-        return activity
+        return safeStartY to activity
     }
     fun analyze(bitmap: Bitmap): ChartRegion {
+        return analyze(bitmap, null)
+    }
 
-        if (bitmap.width < 100 || bitmap.height < 100) {
+    fun analyze(
+        bitmap: Bitmap,
+        priceLabels: List<PriceAxisOCR.PriceLabel>?
+    ): ChartRegion {
+        if (bitmap.isRecycled || bitmap.width < 100 || bitmap.height < 100) {
             return ChartRegion(
                 false, 0, 0, 0, 0,
                 0, 0, 0f,
@@ -132,29 +134,32 @@ object ChartRegionDetector {
             )
         }
 
-        val horizontal = scanHorizontalActivity(
-            bitmap, 0, bitmap.height
+        // Mask out top header, bottom time bar, and right BUY/SELL trade panel
+        val searchLeft = (bitmap.width * 0.02).toInt()
+        val ocrAxisLeft = priceLabels?.minOfOrNull { it.bounds.left }
+        val searchRight = if (ocrAxisLeft != null && ocrAxisLeft > bitmap.width * 0.50) {
+            (ocrAxisLeft - 6).coerceAtMost((bitmap.width * 0.86).toInt())
+        } else {
+            (bitmap.width * 0.78).toInt()
+        }
+        val searchTop = (bitmap.height * 0.11).toInt()
+        val searchBottom = (bitmap.height * 0.89).toInt()
+
+        val (offsetX, horizontal) = scanHorizontalActivity(
+            bitmap, searchLeft, searchRight, searchTop, searchBottom
         )
 
         val maxHorizontal = horizontal.maxOrNull() ?: 0
-        val horizontalThreshold =
-            maxOf(1, (maxHorizontal * 0.15f).toInt())
+        val horizontalThreshold = maxOf(1, (maxHorizontal * 0.12f).toInt())
+        val activeColumns = horizontal.indices.filter { horizontal[it] >= horizontalThreshold }
 
-        val activeColumns = horizontal.indices.filter {
-            horizontal[it] >= horizontalThreshold
-        }
-
-        val vertical = scanVerticalActivity(
-            bitmap, 0, bitmap.width
+        val (offsetY, vertical) = scanVerticalActivity(
+            bitmap, searchLeft, searchRight, searchTop, searchBottom
         )
 
         val maxVertical = vertical.maxOrNull() ?: 0
-        val verticalThreshold =
-            maxOf(1, (maxVertical * 0.15f).toInt())
-
-        val activeRows = vertical.indices.filter {
-            vertical[it] >= verticalThreshold
-        }
+        val verticalThreshold = maxOf(1, (maxVertical * 0.12f).toInt())
+        val activeRows = vertical.indices.filter { vertical[it] >= verticalThreshold }
 
         if (activeColumns.isEmpty() || activeRows.isEmpty()) {
             return ChartRegion(
@@ -164,22 +169,21 @@ object ChartRegionDetector {
             )
         }
 
-        val left = activeColumns.first() * SCAN_STEP
-        val right = (
-            activeColumns.last() * SCAN_STEP + SCAN_STEP
-        ).coerceAtMost(bitmap.width)
-
-        val top = activeRows.first() * SCAN_STEP
-        val bottom = (
-            activeRows.last() * SCAN_STEP + SCAN_STEP
-        ).coerceAtMost(bitmap.height)
+        val pad = 12
+        val left = (offsetX + activeColumns.first() * SCAN_STEP - pad)
+            .coerceAtLeast(searchLeft)
+        val right = (offsetX + activeColumns.last() * SCAN_STEP + SCAN_STEP + pad)
+            .coerceAtMost(searchRight)
+        val top = (offsetY + activeRows.first() * SCAN_STEP - pad)
+            .coerceAtLeast(searchTop)
+        val bottom = (offsetY + activeRows.last() * SCAN_STEP + SCAN_STEP + pad)
+            .coerceAtMost(searchBottom)
 
         val width = right - left
         val height = bottom - top
 
-        val candlePixels = countCandlePixels(
-            bitmap, left, top, right, bottom
-        )
+        val candlePixels = countCandlePixels(bitmap, left, top, right, bottom)
+        val (bgColor, isClean) = evaluateCanvasCleanliness(bitmap, left, top, right, bottom)
 
         val isValid =
             width >= bitmap.width * 0.25f &&
@@ -191,20 +195,74 @@ object ChartRegionDetector {
             ((width * height) / (SCAN_STEP * SCAN_STEP)).coerceAtLeast(1)
         ).coerceIn(0f, 1f)
 
+        val message = when {
+            !isValid -> "Chart region not reliable yet"
+            !isClean -> "Chart detected (warning: indicator overlays may block candles)"
+            else -> "Clean chart region isolated (${width}x${height})"
+        }
+
         return ChartRegion(
-            isValid,
-            left,
-            top,
-            right,
-            bottom,
-            width,
-            height,
-            confidence,
-            if (isValid) {
-                "Possible chart region detected"
-            } else {
-                "Chart region not reliable yet"
-            }
+            isValid = isValid,
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            width = width,
+            height = height,
+            confidence = confidence,
+            message = message,
+            isCleanChart = isClean,
+            backgroundColor = bgColor
         )
+    }
+
+    private fun evaluateCanvasCleanliness(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ): Pair<Int, Boolean> {
+        var darkBgCount = 0
+        var clutterCount = 0
+        var totalSamples = 0
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
+
+        for (y in top until bottom step 6) {
+            for (x in left until right step 6) {
+                val p = bitmap.getPixel(x, y)
+                val r = Color.red(p)
+                val g = Color.green(p)
+                val b = Color.blue(p)
+                val maxCh = maxOf(r, g, b)
+                val minCh = minOf(r, g, b)
+
+                totalSamples++
+                if (maxCh < 65 && (maxCh - minCh) < 20) {
+                    darkBgCount++
+                    sumR += r
+                    sumG += g
+                    sumB += b
+                } else if (!isCandleColor(p) && (maxCh - minCh) > 45 && maxCh > 90) {
+                    // Bright blue/yellow/purple/cyan pixels (indicator lines/ribbons)
+                    clutterCount++
+                }
+            }
+        }
+
+        val bgColor = if (darkBgCount > 0) {
+            Color.rgb(
+                (sumR / darkBgCount).toInt(),
+                (sumG / darkBgCount).toInt(),
+                (sumB / darkBgCount).toInt()
+            )
+        } else {
+            Color.rgb(22, 27, 38)
+        }
+
+        val clutterRatio = if (totalSamples > 0) clutterCount.toFloat() / totalSamples else 0f
+        return bgColor to (clutterRatio < 0.08f)
     }
 }
