@@ -324,12 +324,12 @@ object FloatingAnalyzerOverlay {
         val defaultX = if (landscape) {
             (screenW * 0.69f).toInt().coerceIn(0, (screenW - panelWidthPx).coerceAtLeast(0))
         } else {
-            20
+            16.dp(appCtx)
         }
         val defaultY = if (landscape) {
             (screenH * 0.72f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
         } else {
-            120
+            (screenH * 0.21f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
         }
 
         val params = WindowManager.LayoutParams(
@@ -415,8 +415,8 @@ object FloatingAnalyzerOverlay {
                 params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
                 params.y = (screenH * 0.72f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
             } else {
-                params.x = params.x.coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = params.y.coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
+                params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
+                params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
             }
 
             if (currentPanel.isAttachedToWindow) {
@@ -435,8 +435,8 @@ object FloatingAnalyzerOverlay {
                     postParams.x = (w * 0.69f).toInt().coerceIn(0, (w - targetWidth).coerceAtLeast(0))
                     postParams.y = (h * 0.72f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
                 } else {
-                    postParams.x = postParams.x.coerceIn(0, (w - targetWidth).coerceAtLeast(0))
-                    postParams.y = postParams.y.coerceIn(0, (h - measuredH).coerceAtLeast(0))
+                    postParams.x = 16.dp(context).coerceIn(0, (w - targetWidth).coerceAtLeast(0))
+                    postParams.y = (h * 0.21f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
                 }
                 if (postPanel.isAttachedToWindow) {
                     try {
@@ -616,8 +616,8 @@ object FloatingAnalyzerOverlay {
                 params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
                 params.y = (screenH * 0.72f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
             } else {
-                params.x = params.x.coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = params.y.coerceIn(0, (screenH - 120.dp(context)).coerceAtLeast(0))
+                params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
+                params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
             }
 
             windowManager?.addView(currentPanel, params)
