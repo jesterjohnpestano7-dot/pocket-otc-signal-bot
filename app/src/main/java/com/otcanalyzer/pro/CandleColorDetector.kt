@@ -193,7 +193,6 @@ object CandleColorDetector {
         val top: Int,
         val bottom: Int
     )
-
     private fun classifyRegionPixels(
         bitmap: Bitmap,
         startX: Int,
@@ -214,21 +213,45 @@ object CandleColorDetector {
             val g = (pixel shr 8) and 0xFF
             val b = pixel and 0xFF
 
-            // Solid body threshold
-            if (g > 75 && g > r * 1.16 && g > b * 1.10) {
+            // Ignore pure-white trade labels (e.g., ▲₱50 / ▲$100) and crosshair text
+            if (r > 215 && g > 215 && b > 215) continue
+
+            val greenExcess = g - max(r, b)
+            val redExcess = r - max(g, b)
+
+            if (greenExcess >= 18 && g > 62) {
                 bodyColors[i] = 1
                 wickColors[i] = 1
-            } else if (r > 75 && r > g * 1.16 && r > b * 1.10) {
+            } else if (redExcess >= 18 && r > 62) {
                 bodyColors[i] = 2
                 wickColors[i] = 2
-            } else if (g > 56 && g > r * 1.13 && g > b * 1.06) {
-                // Anti-aliased 1px green wick tip against dark chart canvas
+            } else if (greenExcess >= 11 && g > 48) {
                 wickColors[i] = 1
-            } else if (r > 56 && r > g * 1.13 && r > b * 1.06) {
-                // Anti-aliased 1px red wick tip against dark chart canvas
+            } else if (redExcess >= 11 && r > 48) {
                 wickColors[i] = 2
             }
         }
+
+        // Erase 1px horizontal open-trade entry lines so they never bridge candles
+        val lineThreshold = (regionWidth * 0.28f).roundToInt()
+        for (y in 1 until regionHeight - 1) {
+            var rowColored = 0
+            val rowOffset = y * regionWidth
+            for (x in 0 until regionWidth) {
+                if (bodyColors[rowOffset + x] != 0.toByte()) rowColored++
+            }
+            if (rowColored >= lineThreshold) {
+                for (x in 0 until regionWidth) {
+                    val above = bodyColors[(y - 1) * regionWidth + x]
+                    val below = bodyColors[(y + 1) * regionWidth + x]
+                    if (above == 0.toByte() && below == 0.toByte()) {
+                        bodyColors[rowOffset + x] = 0
+                        wickColors[rowOffset + x] = 0
+                    }
+                }
+            }
+        }
+
         return bodyColors to wickColors
     }
 
@@ -315,7 +338,6 @@ object CandleColorDetector {
 
         if (rawGroups.isEmpty()) return emptyList()
 
-        // Estimate typical candle body width to split any touching same-color candles
         val widths = rawGroups.map { it.third - it.second + 1 }.sorted()
         val medianWidth = widths[widths.size / 2].coerceAtLeast(minBodyWidth)
         val splitThreshold = max(minBodyWidth * 2 + 2, (medianWidth * 2.2f).roundToInt())
