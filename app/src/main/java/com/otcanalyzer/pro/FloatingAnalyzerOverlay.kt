@@ -313,6 +313,7 @@ object FloatingAnalyzerOverlay {
             overlayParams = null
         }
     }
+
     private fun toggleDrawer(context: Context, rootLayout: LinearLayout, targetMode: DrawerMode) {
         val drawer = drawerContainer ?: return
         val params = overlayParams ?: return
@@ -367,7 +368,7 @@ object FloatingAnalyzerOverlay {
             if (heightDiff > 0 && isLandscape(context)) {
                 params.y = (params.y - heightDiff).coerceAtLeast(8.dp(context))
                 try {
-                    windowManager?.updateViewLayout(rootView = rootLayout, params)
+                    windowManager?.updateViewLayout(rootLayout, params)
                 } catch (_: Exception) {
                 }
             }
@@ -408,6 +409,7 @@ object FloatingAnalyzerOverlay {
         setSignalBanner(flashText, flashColor)
         mainHandler.postDelayed({ setSignalBanner(prevText, prevColor) }, 1600L)
     }
+
     private fun minimize(context: Context) {
         val currentPanel = panel ?: return
         val params = overlayParams ?: return
@@ -702,4 +704,3 @@ object FloatingAnalyzerOverlay {
         logButton = null
     }
 }
-
