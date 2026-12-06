@@ -5,9 +5,9 @@ import kotlin.math.max
 
 object SignalEngine {
 
-    private const val MIN_CANDLES = 22
-    private const val MIN_CONFLUENCE_SCORE = 65
-    private const val MIN_DIRECTION_MARGIN = 20
+    private const val MIN_CANDLES = 18
+    private const val MIN_CONFLUENCE_SCORE = 48
+    private const val MIN_DIRECTION_MARGIN = 15
 
     fun evaluate(
         candles: List<CandleBar>,
@@ -23,7 +23,7 @@ object SignalEngine {
         if (candles.size < MIN_CANDLES) {
             return blocked(
                 assetLabel, tfLabel, expiryLabel,
-                "Rule 1: Need at least $MIN_CANDLES candles (found ${candles.size})"
+                "Rule 1: Need $MIN_CANDLES candles (${candles.size})"
             )
         }
 
@@ -31,13 +31,13 @@ object SignalEngine {
         if (!isLiveEdge) {
             return blocked(
                 assetLabel, tfLabel, expiryLabel,
-                "Rule 2: Not at live chart edge (scroll right to live candle)"
+                "Rule 2: Not at live chart edge"
             )
         }
         if (!isCleanChart) {
             return blocked(
                 assetLabel, tfLabel, expiryLabel,
-                "Rule 2: Chart overlays blocking candles (use candlesticks only)"
+                "Rule 2: Chart overlays blocking candles"
             )
         }
 
@@ -48,20 +48,20 @@ object SignalEngine {
         val prev = candles[candles.size - 2]
         val prev2 = candles[candles.size - 3]
 
-        // Rule 3: Volatility Spike Gatekeeper (> 2.6x ATR14)
-        if (snap.atr14 > 0.0 && curr.totalRange > snap.atr14 * 2.6) {
+        // Rule 3: Volatility Spike Gatekeeper (> 2.8x ATR14)
+        if (snap.atr14 > 0.0 && curr.totalRange > snap.atr14 * 2.8) {
             return blocked(
                 assetLabel, tfLabel, expiryLabel,
-                "Rule 3: Spike detected (bar range > 2.6x ATR) — wait for stabilization",
+                "Rule 3: Volatility spike (>2.8x ATR)",
                 snap
             )
         }
 
         // Rule 4: Bollinger Squeeze / Dead Market Gatekeeper
-        if (snap.atr14 <= 0.0 || snap.bbWidthPercent < 0.035) {
+        if (snap.atr14 <= 0.0 || snap.bbWidthPercent < 0.025) {
             return blocked(
                 assetLabel, tfLabel, expiryLabel,
-                "Rule 4: Bollinger squeeze / flat market — low payout probability",
+                "Rule 4: Flat market / BB squeeze",
                 snap
             )
         }
@@ -83,7 +83,7 @@ object SignalEngine {
             if (sup != null && sup.touchCount >= 4 && abs(curr.low - sup.price) <= srZone) {
                 return blocked(
                     assetLabel, tfLabel, expiryLabel,
-                    "Rule 5: Support tested ${sup.touchCount}x — high breakdown risk",
+                    "Rule 5: Support tested ${sup.touchCount}x",
                     snap
                 )
             }
@@ -92,7 +92,7 @@ object SignalEngine {
             if (res != null && res.touchCount >= 4 && abs(curr.high - res.price) <= srZone) {
                 return blocked(
                     assetLabel, tfLabel, expiryLabel,
-                    "Rule 5: Resistance tested ${res.touchCount}x — high breakout risk",
+                    "Rule 5: Resistance tested ${res.touchCount}x",
                     snap
                 )
             }
@@ -103,7 +103,7 @@ object SignalEngine {
             val summary = if (candidateReasons.isNotEmpty()) {
                 candidateReasons.take(2)
             } else {
-                listOf("Mixed signals (BUY ${buyEval.score} vs SELL ${sellEval.score})")
+                listOf("Mixed signals (${buyEval.score} vs ${sellEval.score})")
             }
             return SignalDecision(
                 direction = TradeDirection.NO_TRADE,
@@ -122,7 +122,7 @@ object SignalEngine {
         return SignalDecision(
             direction = candidateDir,
             score = topScore,
-            confidencePercent = topScore.coerceIn(65, 98),
+            confidencePercent = topScore.coerceIn(55, 98),
             asset = assetLabel,
             timeframe = tfLabel,
             expiry = expiryLabel,
@@ -146,33 +146,33 @@ object SignalEngine {
         val reasons = mutableListOf<String>()
         val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
 
-        // Rule 6: EMA 20 > EMA 50 Bullish Trend + Rising EMA20 Slope (+22 pts)
+        // Rule 6: EMA 20 > EMA 50 Bullish Trend + Rising EMA20 Slope (+24 pts)
         val isBullishTrend = snap.ema20 > snap.ema50
         if (isBullishTrend && snap.ema20 > snap.prevEma20) {
-            score += 22
+            score += 24
             reasons.add("Bullish EMA 20/50")
         } else if (isBullishTrend) {
-            score += 14
+            score += 16
             reasons.add("Above rising EMA 50")
         }
 
-        // Rule 7: Dynamic EMA 20 Pullback Bounce OR Mid-Band Continuation (+18 pts)
+        // Rule 7: Dynamic EMA 20 Pullback Bounce OR Trend Continuation (+18 pts)
         val touchedEma20 = curr.low <= snap.ema20 + srZone * 0.6 || prev.low <= snap.ema20 + srZone * 0.4
         if (touchedEma20 && curr.close > snap.ema20 && curr.isBullish) {
             score += 18
             reasons.add("Bounce off EMA 20")
-        } else if (isBullishTrend && curr.close > snap.ema20 && prev.close > snap.ema20 &&
-            curr.isBullish && prev.isBullish && curr.close > prev.close
+        } else if (isBullishTrend && curr.close > snap.ema20 &&
+            (curr.isBullish || curr.close > prev.close)
         ) {
             score += 14
             reasons.add("Bullish continuation")
         }
 
         // Rule 8: RSI 14 Oversold Reversal or Bullish Momentum Zone (+20 pts)
-        if (snap.rsi14 <= 35.0 && snap.rsi14 > snap.prevRsi14) {
+        if (snap.rsi14 <= 38.0 && snap.rsi14 > snap.prevRsi14) {
             score += 20
             reasons.add("RSI hook up (${snap.rsi14.toInt()})")
-        } else if (snap.rsi14 in 48.0..68.0 && snap.rsi14 > snap.prevRsi14) {
+        } else if (snap.rsi14 in 45.0..74.0 && snap.rsi14 >= snap.prevRsi14 - 1.5) {
             score += 16
             reasons.add("RSI bullish (${snap.rsi14.toInt()})")
         }
@@ -193,38 +193,38 @@ object SignalEngine {
         }
 
         val currLowerRejection = curr.totalRange > 0.0 &&
-            (curr.lowerWick / curr.totalRange) >= 0.42 &&
+            (curr.lowerWick / curr.totalRange) >= 0.40 &&
             curr.close >= curr.open
         val prevLowerPinConfirm = prev.totalRange > 0.0 &&
-            (prev.lowerWick / prev.totalRange) >= 0.48 &&
+            (prev.lowerWick / prev.totalRange) >= 0.45 &&
             curr.isBullish && curr.close > prev.high
         val isBullishEngulfing = curr.isBullish && !prev.isBullish &&
             curr.close >= prev.open && curr.open <= prev.close &&
             curr.bodySize > prev.bodySize
         val threeBarMomentum = curr.isBullish && prev.isBullish &&
-            curr.close > prev.close && prev.close > prev2.close && curr.bodyRatio >= 0.50
+            curr.close > prev.close && prev.close > prev2.close
 
         if (isBullishEngulfing) {
-            score += 16
+            score += 18
             reasons.add("Bullish engulfing")
         } else if (currLowerRejection) {
-            score += 14
+            score += 15
             reasons.add("Lower wick rejection")
         } else if (prevLowerPinConfirm) {
-            score += 13
+            score += 14
             reasons.add("Pin-bar confirmation")
         } else if (threeBarMomentum) {
-            score += 12
+            score += 14
             reasons.add("Bullish momentum")
-        } else if (curr.isBullish && curr.bodyRatio >= 0.55) {
-            score += 9
-            reasons.add("Solid bullish close")
+        } else if (curr.isBullish && curr.bodyRatio >= 0.35) {
+            score += 10
+            reasons.add("Bullish candle close")
         }
 
-        // Penalty: Buying directly into overbought RSI > 74 or fresh resistance
-        if (snap.rsi14 > 74.0) score -= 18
+        // Penalty: Extreme overbought RSI > 78 or immediate resistance wall
+        if (snap.rsi14 > 78.0) score -= 18
         val res = snap.nearestResistance
-        if (res != null && abs(res.price - curr.close) <= srZone * 0.6) score -= 15
+        if (res != null && abs(res.price - curr.close) <= srZone * 0.5) score -= 12
 
         return SideEvaluation(score.coerceIn(0, 100), reasons)
     }
@@ -239,33 +239,33 @@ object SignalEngine {
         val reasons = mutableListOf<String>()
         val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
 
-        // Rule 11: EMA 20 < EMA 50 Bearish Trend + Falling EMA20 Slope (+22 pts)
+        // Rule 11: EMA 20 < EMA 50 Bearish Trend + Falling EMA20 Slope (+24 pts)
         val isBearishTrend = snap.ema20 < snap.ema50
         if (isBearishTrend && snap.ema20 < snap.prevEma20) {
-            score += 22
+            score += 24
             reasons.add("Bearish EMA 20/50")
         } else if (isBearishTrend) {
-            score += 14
+            score += 16
             reasons.add("Below falling EMA 50")
         }
 
-        // Rule 12: Dynamic EMA 20 Pullback Rejection OR Mid-Band Continuation (+18 pts)
+        // Rule 12: Dynamic EMA 20 Pullback Rejection OR Trend Continuation (+18 pts)
         val touchedEma20 = curr.high >= snap.ema20 - srZone * 0.6 || prev.high >= snap.ema20 - srZone * 0.4
         if (touchedEma20 && curr.close < snap.ema20 && !curr.isBullish) {
             score += 18
             reasons.add("Rejection at EMA 20")
-        } else if (isBearishTrend && curr.close < snap.ema20 && prev.close < snap.ema20 &&
-            !curr.isBullish && !prev.isBullish && curr.close < prev.close
+        } else if (isBearishTrend && curr.close < snap.ema20 &&
+            (!curr.isBullish || curr.close < prev.close)
         ) {
             score += 14
             reasons.add("Bearish continuation")
         }
 
         // Rule 13: RSI 14 Overbought Reversal or Bearish Momentum Zone (+20 pts)
-        if (snap.rsi14 >= 65.0 && snap.rsi14 < snap.prevRsi14) {
+        if (snap.rsi14 >= 62.0 && snap.rsi14 < snap.prevRsi14) {
             score += 20
             reasons.add("RSI hook down (${snap.rsi14.toInt()})")
-        } else if (snap.rsi14 in 32.0..52.0 && snap.rsi14 < snap.prevRsi14) {
+        } else if (snap.rsi14 in 26.0..55.0 && snap.rsi14 <= snap.prevRsi14 + 1.5) {
             score += 16
             reasons.add("RSI bearish (${snap.rsi14.toInt()})")
         }
@@ -286,38 +286,38 @@ object SignalEngine {
         }
 
         val currUpperRejection = curr.totalRange > 0.0 &&
-            (curr.upperWick / curr.totalRange) >= 0.42 &&
+            (curr.upperWick / curr.totalRange) >= 0.40 &&
             curr.close <= curr.open
         val prevUpperPinConfirm = prev.totalRange > 0.0 &&
-            (prev.upperWick / prev.totalRange) >= 0.48 &&
+            (prev.upperWick / prev.totalRange) >= 0.45 &&
             !curr.isBullish && curr.close < prev.low
         val isBearishEngulfing = !curr.isBullish && prev.isBullish &&
             curr.close <= prev.open && curr.open >= prev.close &&
             curr.bodySize > prev.bodySize
         val threeBarMomentum = !curr.isBullish && !prev.isBullish &&
-            curr.close < prev.close && prev.close < prev2.close && curr.bodyRatio >= 0.50
+            curr.close < prev.close && prev.close < prev2.close
 
         if (isBearishEngulfing) {
-            score += 16
+            score += 18
             reasons.add("Bearish engulfing")
         } else if (currUpperRejection) {
-            score += 14
+            score += 15
             reasons.add("Upper wick rejection")
         } else if (prevUpperPinConfirm) {
-            score += 13
+            score += 14
             reasons.add("Pin-bar confirmation")
         } else if (threeBarMomentum) {
-            score += 12
+            score += 14
             reasons.add("Bearish momentum")
-        } else if (!curr.isBullish && curr.bodyRatio >= 0.55) {
-            score += 9
-            reasons.add("Solid bearish close")
+        } else if (!curr.isBullish && curr.bodyRatio >= 0.35) {
+            score += 10
+            reasons.add("Bearish candle close")
         }
 
-        // Penalty: Selling directly into oversold RSI < 26 or fresh support
-        if (snap.rsi14 < 26.0) score -= 18
+        // Penalty: Extreme oversold RSI < 22 or immediate support floor
+        if (snap.rsi14 < 22.0) score -= 18
         val sup = snap.nearestSupport
-        if (sup != null && abs(curr.close - sup.price) <= srZone * 0.6) score -= 15
+        if (sup != null && abs(curr.close - sup.price) <= srZone * 0.5) score -= 12
 
         return SideEvaluation(score.coerceIn(0, 100), reasons)
     }
