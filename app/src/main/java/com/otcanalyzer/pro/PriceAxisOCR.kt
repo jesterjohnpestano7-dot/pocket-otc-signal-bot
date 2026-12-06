@@ -62,9 +62,16 @@ object PriceAxisOCR {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
-    private val PAIR_REGEX = Regex("\\b([A-Z]{2,6})\\s*[/\\-]\\s*([A-Z]{2,6})\\b")
+    private val KNOWN_CURRENCY_CODES = setOf(
+        "AUD", "BRL", "CAD", "CHF", "CNH", "CNY", "COP", "CZK", "DKK", "EUR",
+        "GBP", "HKD", "HUF", "IDR", "INR", "JPY", "KRW", "MXN", "MYR", "NOK",
+        "NZD", "PHP", "PLN", "RUB", "SAR", "SEK", "SGD", "THB", "TRY", "TWD",
+        "USD", "VND", "ZAR", "BTC", "ETH", "LTC", "XRP", "SOL", "XAU", "XAG"
+    )
+
+    private val PAIR_REGEX = Regex("\\b([A-Z]{3,4})\\s*[/\\-]\\s*([A-Z]{3,4})\\b")
     private val COMPACT_FX_REGEX = Regex(
-        "\\b(EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURJPY|GBPJPY|EURGBP|AUDJPY|EURAUD|AUDCAD|AUDCHF|CADJPY|CHFJPY|EURAUD|EURCAD|EURCHF|EURNZD|GBPAUD|GBPCAD|GBPCHF|GBPNZD|NZDCAD|NZDCHF|NZDJPY|BTCUSD|ETHUSD|LTCUSD|XRPUSD|SOLUSD|XAUUSD|XAGUSD)\\b"
+        "\\b(EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURJPY|GBPJPY|EURGBP|AUDJPY|EURAUD|AUDCAD|AUDCHF|CADJPY|CHFJPY|EURCAD|EURCHF|EURNZD|GBPAUD|GBPCAD|GBPCHF|GBPNZD|NZDCAD|NZDCHF|NZDJPY|USDCOP|USDVND|USDPHP|USDBRL|USDINR|USDMXN|USDIDR|USDTHB|BTCUSD|ETHUSD|LTCUSD|XRPUSD|SOLUSD|XAUUSD|XAGUSD)\\b"
     )
     private val SINGLE_TICKER_REGEX = Regex(
         "\\b(CRYPTO\\s*IDX|GOLD|SILVER|OIL|BRENT|WTI|US30|US100|US500|NAS100|SPX500|GER30|GER40|UK100|JPN225|AAPL|TSLA|AMZN|MSFT|NVDA|GOOGL|META|NFLX|INTC|AMD|BA|JPM|V|MA)\\b"
@@ -132,7 +139,6 @@ object PriceAxisOCR {
 
         val isLandscape = screenWidth > screenHeight
 
-        // Orientation-aware ROI zones calibrated to Pocket Option Portrait & Landscape layouts
         val priceAxisMinX = if (isLandscape) (screenWidth * 0.58).toInt() else (screenWidth * 0.78).toInt()
         val priceAxisMaxX = if (isLandscape) (screenWidth * 0.70).toInt() else screenWidth
         val priceAxisMinY = if (isLandscape) (screenHeight * 0.16).toInt() else (screenHeight * 0.12).toInt()
@@ -267,7 +273,6 @@ object PriceAxisOCR {
         val dotIdx = priceText.indexOf('.')
         return if (dotIdx >= 0) priceText.length - dotIdx - 1 else 0
     }
-
     private fun filterConsistentPriceLabels(
         sortedByY: List<PriceLabel>,
         screenHeight: Int
@@ -376,6 +381,16 @@ object PriceAxisOCR {
         )
     }
 
+    private fun normalizeCurrencyCode(rawCode: String): String? {
+        if (rawCode in KNOWN_CURRENCY_CODES) return rawCode
+        if (rawCode.length == 4) {
+            val trimmedLeft = rawCode.substring(1)
+            if (trimmedLeft in KNOWN_CURRENCY_CODES) return trimmedLeft
+            val trimmedRight = rawCode.substring(0, 3)
+            if (trimmedRight in KNOWN_CURRENCY_CODES) return trimmedRight
+        }
+        return null
+    }
     private fun extractAssetAndOtc(
         topLeftCandidates: List<Pair<Rect, String>>
     ): Pair<String?, Boolean> {
@@ -393,10 +408,10 @@ object PriceAxisOCR {
             if (detectedAsset == null) {
                 val pairMatch = PAIR_REGEX.find(upper)
                 if (pairMatch != null) {
-                    val base = pairMatch.groupValues[1]
-                    val quote = pairMatch.groupValues[2]
-                    if (base != "OTC" && quote != "OTC") {
-                        detectedAsset = "$base/$quote"
+                    val cleanBase = normalizeCurrencyCode(pairMatch.groupValues[1])
+                    val cleanQuote = normalizeCurrencyCode(pairMatch.groupValues[2])
+                    if (cleanBase != null && cleanQuote != null && cleanBase != cleanQuote) {
+                        detectedAsset = "$cleanBase/$cleanQuote"
                     }
                 } else {
                     val compactMatch = COMPACT_FX_REGEX.find(upper)
