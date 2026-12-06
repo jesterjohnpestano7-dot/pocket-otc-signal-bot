@@ -43,6 +43,8 @@ object FloatingAnalyzerOverlay {
     private var historyText: TextView? = null
     private var signalBanner: TextView? = null
     private var logButton: TextView? = null
+    private var winButton: TextView? = null
+    private var lossButton: TextView? = null
 
     private var analyzeAction: (() -> Unit)? = null
     private var autoModeChangedAction: ((Boolean) -> Unit)? = null
@@ -52,14 +54,57 @@ object FloatingAnalyzerOverlay {
     private var isUserDragging: Boolean = false
     private var activeDrawerMode: DrawerMode = DrawerMode.NONE
     private var lastOrientation: Int = Configuration.ORIENTATION_UNDEFINED
+    private var savedDockedY: Int = -1
 
     private var currentPair: String = "OTC PAIR"
     private var currentTimeframe: String = "M1"
-    private var currentExpiry: String = "5m"
+    private var currentExpiry: String = "1m"
     private var lastBannerText: String = "NO TRADE • Waiting"
     private var lastBannerColor: Int = Color.rgb(55, 58, 66)
 
+    private var activeSignalDir: String = ""
+    private var activeSignalScore: Int = 0
+    private var activeSignalExpiry: String = "1m"
+    private var signalExpiresAtMs: Long = 0L
+    private var outcomeLoggedForCurrentSignal: Boolean = true
+    private var consecutiveLossPair: String = ""
+    private var consecutiveLossCount: Int = 0
+
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val entryCountdownRunnable = object : Runnable {
+        override fun run() {
+            if (signalExpiresAtMs <= 0L || activeSignalDir.isEmpty()) return
+            val remainingMs = signalExpiresAtMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                signalExpiresAtMs = 0L
+                activeSignalDir = ""
+                val expiredText = "EXPIRED • Tap SCAN / AUTO"
+                val expiredColor = Color.rgb(68, 72, 82)
+                lastBannerText = expiredText
+                lastBannerColor = expiredColor
+                setSignalBanner(expiredText, expiredColor)
+                return
+            }
+
+            val secsLeft = ((remainingMs + 999L) / 1000L).toInt()
+            val isLate = secsLeft <= 5
+            val label = if (isLate) {
+                "LATE $activeSignalDir • $activeSignalExpiry • ${secsLeft}s"
+            } else {
+                "$activeSignalDir $activeSignalScore% • $activeSignalExpiry • ${secsLeft}s"
+            }
+            val color = when {
+                isLate -> Color.rgb(198, 128, 24)
+                activeSignalDir == "BUY" -> Color.rgb(30, 158, 82)
+                else -> Color.rgb(195, 52, 52)
+            }
+            lastBannerText = label
+            lastBannerColor = color
+            setSignalBanner(label, color)
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
 
     private enum class DrawerMode { NONE, REASONING, HISTORY }
 
@@ -94,6 +139,19 @@ object FloatingAnalyzerOverlay {
         val (w, h) = getRealBounds(context)
         return w > h
     }
+
+    private fun getDefaultDock(context: Context, landscape: Boolean, widthPx: Int, heightPx: Int): Pair<Int, Int> {
+        val (screenW, screenH) = getRealBounds(context)
+        return if (landscape) {
+            val x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
+            val y = (screenH * 0.66f).toInt().coerceIn(0, (screenH - heightPx - 8.dp(context)).coerceAtLeast(0))
+            x to y
+        } else {
+            val x = 16.dp(context).coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
+            val y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - heightPx - 16.dp(context)).coerceAtLeast(0))
+            x to y
+        }
+    }
     fun show(context: Context) {
         if (panel != null) return
 
@@ -109,9 +167,9 @@ object FloatingAnalyzerOverlay {
             orientation = LinearLayout.VERTICAL
             setPadding(8.dp(appCtx), 6.dp(appCtx), 8.dp(appCtx), 6.dp(appCtx))
             background = GradientDrawable().apply {
-                setColor(Color.argb(242, 26, 28, 34))
+                setColor(Color.argb(248, 22, 25, 32))
                 cornerRadius = 10.dp(appCtx).toFloat()
-                setStroke(1.dp(appCtx), Color.argb(90, 255, 255, 255))
+                setStroke(1.dp(appCtx), Color.argb(100, 255, 255, 255))
             }
         }
 
@@ -120,7 +178,7 @@ object FloatingAnalyzerOverlay {
             visibility = View.GONE
             setPadding(6.dp(appCtx), 6.dp(appCtx), 6.dp(appCtx), 6.dp(appCtx))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(34, 37, 45))
+                setColor(Color.rgb(32, 36, 45))
                 cornerRadius = 8.dp(appCtx).toFloat()
             }
         }
@@ -169,7 +227,7 @@ object FloatingAnalyzerOverlay {
             hScroll,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                115.dp(appCtx)
+                110.dp(appCtx)
             )
         )
         drawerContainer = drawer
@@ -205,6 +263,7 @@ object FloatingAnalyzerOverlay {
                     if (isAutoEnabled) Color.rgb(34, 160, 85) else Color.rgb(90, 95, 105)
                 )
                 autoModeChangedAction?.invoke(isAutoEnabled)
+                stopEntryCountdown()
                 if (!isAutoEnabled) {
                     setSignalBanner("NO TRADE • Paused", Color.rgb(65, 68, 76))
                 } else {
@@ -237,10 +296,9 @@ object FloatingAnalyzerOverlay {
         header.addView(autoBtn)
         header.addView(arrowBtn)
         header.addView(minimizeButton)
-
         val banner = TextView(appCtx).apply {
             text = lastBannerText
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             maxLines = 1
@@ -260,6 +318,7 @@ object FloatingAnalyzerOverlay {
         }
 
         val scanBtn = createMicroButton(appCtx, "SCAN", Color.rgb(30, 105, 190)) {
+            stopEntryCountdown()
             setSignalBanner("SCANNING...", Color.rgb(30, 105, 190))
             analyzeAction?.invoke()
         }
@@ -270,12 +329,16 @@ object FloatingAnalyzerOverlay {
         logButton = logBtn
 
         val winBtn = createMicroButton(appCtx, "✓W", Color.rgb(38, 120, 72)) {
-            recordDemoOutcome(true)
+            recordDemoOutcome(appCtx, true)
         }
+        winButton = winBtn
 
         val lossBtn = createMicroButton(appCtx, "✕L", Color.rgb(150, 52, 52)) {
-            recordDemoOutcome(false)
+            recordDemoOutcome(appCtx, false)
         }
+        lossButton = lossBtn
+
+        updateOutcomeButtonsState(appCtx)
 
         actionBar.addView(
             scanBtn,
@@ -319,18 +382,9 @@ object FloatingAnalyzerOverlay {
         )
         rootLayout.addView(actionBar)
 
-        val (screenW, screenH) = getRealBounds(appCtx)
         val estimatedHeight = 96.dp(appCtx)
-        val defaultX = if (landscape) {
-            (screenW * 0.69f).toInt().coerceIn(0, (screenW - panelWidthPx).coerceAtLeast(0))
-        } else {
-            16.dp(appCtx)
-        }
-        val defaultY = if (landscape) {
-            (screenH * 0.75f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
-        } else {
-            (screenH * 0.21f).toInt().coerceIn(0, (screenH - estimatedHeight).coerceAtLeast(0))
-        }
+        val (defaultX, defaultY) = getDefaultDock(appCtx, landscape, panelWidthPx, estimatedHeight)
+        savedDockedY = defaultY
 
         val params = WindowManager.LayoutParams(
             panelWidthPx,
@@ -338,8 +392,7 @@ object FloatingAnalyzerOverlay {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -376,25 +429,20 @@ object FloatingAnalyzerOverlay {
                 Configuration.ORIENTATION_PORTRAIT -> false
                 else -> screenW > screenH
             }
-            val currentOrientation = if (isNowLandscape) {
+            lastOrientation = if (isNowLandscape) {
                 Configuration.ORIENTATION_LANDSCAPE
             } else {
                 Configuration.ORIENTATION_PORTRAIT
             }
-            lastOrientation = currentOrientation
 
             val activeButton = miniButton
             if (activeButton != null) {
                 val bubbleSize = 46.dp(context)
                 params.width = bubbleSize
                 params.height = bubbleSize
-                if (isNowLandscape) {
-                    params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - bubbleSize).coerceAtLeast(0))
-                    params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - bubbleSize).coerceAtLeast(0))
-                } else {
-                    params.x = params.x.coerceIn(0, (screenW - bubbleSize).coerceAtLeast(0))
-                    params.y = params.y.coerceIn(0, (screenH - bubbleSize).coerceAtLeast(0))
-                }
+                val (dx, dy) = getDefaultDock(context, isNowLandscape, bubbleSize, bubbleSize)
+                params.x = dx
+                params.y = dy
                 if (activeButton.isAttachedToWindow) {
                     try {
                         windowManager?.updateViewLayout(activeButton, params)
@@ -410,14 +458,10 @@ object FloatingAnalyzerOverlay {
 
             params.width = targetWidth
             params.height = WindowManager.LayoutParams.WRAP_CONTENT
-
-            if (isNowLandscape) {
-                params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
-            } else {
-                params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - currentHeight).coerceAtLeast(0))
-            }
+            val (dx, dy) = getDefaultDock(context, isNowLandscape, targetWidth, currentHeight)
+            params.x = dx
+            params.y = dy
+            savedDockedY = dy
 
             if (currentPanel.isAttachedToWindow) {
                 try {
@@ -425,29 +469,8 @@ object FloatingAnalyzerOverlay {
                 } catch (_: Exception) {
                 }
             }
-
-            currentPanel.post {
-                val postPanel = panel ?: return@post
-                val postParams = overlayParams ?: return@post
-                val (w, h) = getRealBounds(context)
-                val measuredH = if (postPanel.height > 0) postPanel.height else currentHeight
-                if (w > h) {
-                    postParams.x = (w * 0.69f).toInt().coerceIn(0, (w - targetWidth).coerceAtLeast(0))
-                    postParams.y = (h * 0.75f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
-                } else {
-                    postParams.x = 16.dp(context).coerceIn(0, (w - targetWidth).coerceAtLeast(0))
-                    postParams.y = (h * 0.21f).toInt().coerceIn(0, (h - measuredH).coerceAtLeast(0))
-                }
-                if (postPanel.isAttachedToWindow) {
-                    try {
-                        windowManager?.updateViewLayout(postPanel, postParams)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
         }
     }
-
     private fun toggleDrawer(context: Context, rootLayout: LinearLayout, targetMode: DrawerMode) {
         val drawer = drawerContainer ?: return
         val params = overlayParams ?: return
@@ -461,20 +484,19 @@ object FloatingAnalyzerOverlay {
 
             rootLayout.post {
                 val newHeight = rootLayout.height
-                val heightDiff = oldHeight - newHeight
-                if (heightDiff > 0 && isLandscape(context)) {
-                    val (_, screenH) = getRealBounds(context)
-                    params.y = (params.y + heightDiff).coerceIn(
-                        0,
-                        (screenH - newHeight).coerceAtLeast(0)
-                    )
-                    try {
-                        windowManager?.updateViewLayout(rootLayout, params)
-                    } catch (_: Exception) {
-                    }
+                val (_, screenH) = getRealBounds(context)
+                val targetY = if (savedDockedY >= 0) savedDockedY else params.y
+                params.y = targetY.coerceIn(0, (screenH - newHeight - 8.dp(context)).coerceAtLeast(0))
+                try {
+                    windowManager?.updateViewLayout(rootLayout, params)
+                } catch (_: Exception) {
                 }
             }
             return
+        }
+
+        if (drawer.visibility != View.VISIBLE) {
+            savedDockedY = params.y
         }
 
         activeDrawerMode = targetMode
@@ -499,8 +521,12 @@ object FloatingAnalyzerOverlay {
         rootLayout.post {
             val newHeight = rootLayout.height
             val heightDiff = newHeight - oldHeight
-            if (heightDiff > 0 && isLandscape(context)) {
-                params.y = (params.y - heightDiff).coerceAtLeast(8.dp(context))
+            val (_, screenH) = getRealBounds(context)
+            if (heightDiff > 0) {
+                params.y = (params.y - heightDiff).coerceIn(
+                    8.dp(context),
+                    (screenH - newHeight - 8.dp(context)).coerceAtLeast(8.dp(context))
+                )
                 try {
                     windowManager?.updateViewLayout(rootLayout, params)
                 } catch (_: Exception) {
@@ -532,18 +558,69 @@ object FloatingAnalyzerOverlay {
         }
     }
 
-    private fun recordDemoOutcome(isWin: Boolean) {
+    private fun recordDemoOutcome(context: Context, isWin: Boolean) {
+        if (outcomeLoggedForCurrentSignal) {
+            setSignalBanner("ALREADY LOGGED • Scan first", Color.rgb(75, 78, 88))
+            return
+        }
+
+        outcomeLoggedForCurrentSignal = true
+        updateOutcomeButtonsState(context)
         demoOutcomeAction?.invoke(isWin)
-        val prevText = lastBannerText
-        val prevColor = lastBannerColor
+        stopEntryCountdown()
 
-        val flashText = if (isWin) "✓ SAVED: WIN ($currentPair)" else "✕ SAVED: LOSS ($currentPair)"
-        val flashColor = if (isWin) Color.rgb(28, 150, 80) else Color.rgb(175, 45, 45)
+        if (!isWin) {
+            if (consecutiveLossPair == currentPair) {
+                consecutiveLossCount++
+            } else {
+                consecutiveLossPair = currentPair
+                consecutiveLossCount = 1
+            }
+        } else if (consecutiveLossPair == currentPair) {
+            consecutiveLossCount = 0
+        }
 
+        val flashText = when {
+            !isWin && consecutiveLossCount >= 2 -> "⚠️ 2L ON $currentPair • SWITCH"
+            isWin -> "✓ SAVED WIN ($currentPair)"
+            else -> "✕ SAVED LOSS ($currentPair)"
+        }
+        val flashColor = when {
+            !isWin && consecutiveLossCount >= 2 -> Color.rgb(198, 120, 20)
+            isWin -> Color.rgb(28, 150, 80)
+            else -> Color.rgb(175, 45, 45)
+        }
+
+        lastBannerText = flashText
+        lastBannerColor = flashColor
         setSignalBanner(flashText, flashColor)
-        mainHandler.postDelayed({ setSignalBanner(prevText, prevColor) }, 1600L)
     }
 
+    private fun updateOutcomeButtonsState(context: Context) {
+        val enabled = !outcomeLoggedForCurrentSignal
+        winButton?.apply {
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
+            background = createButtonDrawable(
+                context,
+                if (enabled) Color.rgb(38, 120, 72) else Color.rgb(65, 70, 80)
+            )
+        }
+        lossButton?.apply {
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
+            background = createButtonDrawable(
+                context,
+                if (enabled) Color.rgb(150, 52, 52) else Color.rgb(65, 70, 80)
+            )
+        }
+    }
+
+    private fun stopEntryCountdown() {
+        signalExpiresAtMs = 0L
+        activeSignalDir = ""
+        mainHandler.removeCallbacks(entryCountdownRunnable)
+    }
     private fun minimize(context: Context) {
         val currentPanel = panel ?: return
         val params = overlayParams ?: return
@@ -611,14 +688,10 @@ object FloatingAnalyzerOverlay {
             params.width = targetWidth
             params.height = WindowManager.LayoutParams.WRAP_CONTENT
 
-            val (screenW, screenH) = getRealBounds(context)
-            if (landscape) {
-                params.x = (screenW * 0.69f).toInt().coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.75f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
-            } else {
-                params.x = 16.dp(context).coerceIn(0, (screenW - targetWidth).coerceAtLeast(0))
-                params.y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - 96.dp(context)).coerceAtLeast(0))
-            }
+            val (dx, dy) = getDefaultDock(context, landscape, targetWidth, 96.dp(context))
+            params.x = dx
+            params.y = dy
+            savedDockedY = dy
 
             windowManager?.addView(currentPanel, params)
             miniButton = null
@@ -654,7 +727,7 @@ object FloatingAnalyzerOverlay {
                     val w = if (rootView.width > 0) rootView.width else params.width
                     val h = if (rootView.height > 0) rootView.height else 92.dp(context)
                     maxX = (screenW - w).coerceAtLeast(0)
-                    maxY = (screenH - h).coerceAtLeast(0)
+                    maxY = (screenH - h - 8.dp(context)).coerceAtLeast(0)
                     isUserDragging = false
                     true
                 }
@@ -674,6 +747,9 @@ object FloatingAnalyzerOverlay {
                         if (params.x != newX || params.y != newY) {
                             params.x = newX
                             params.y = newY
+                            if (activeDrawerMode == DrawerMode.NONE) {
+                                savedDockedY = newY
+                            }
                             try {
                                 windowManager?.updateViewLayout(rootView, params)
                             } catch (_: Exception) {
@@ -700,7 +776,6 @@ object FloatingAnalyzerOverlay {
             }
         }
     }
-
     fun setAnalyzeAction(action: (() -> Unit)?) {
         analyzeAction = action
     }
@@ -729,30 +804,42 @@ object FloatingAnalyzerOverlay {
         reasons: List<String>
     ) {
         if (isUserDragging) return
+
+        if (currentPair != "OTC PAIR" && pair != "UNKNOWN" && currentPair != pair) {
+            stopEntryCountdown()
+            outcomeLoggedForCurrentSignal = true
+        }
+
         currentPair = pair
         currentTimeframe = timeframe
-        currentExpiry = expiry
+        currentExpiry = if (expiry.contains(":")) "1m" else expiry
 
         val upperAction = action.uppercase(Locale.getDefault())
-        val bannerColor = when {
-            upperAction.startsWith("BUY") -> Color.rgb(30, 158, 82)
-            upperAction.startsWith("SELL") -> Color.rgb(195, 52, 52)
-            else -> Color.rgb(55, 58, 66)
-        }
-
-        val bannerLabel = if (upperAction == "BUY" || upperAction == "SELL") {
-            "$upperAction $score% | $timeframe→$expiry | $countdown"
-        } else {
-            val shortReason = reasons.firstOrNull()?.take(20) ?: "Waiting"
-            "NO TRADE • $shortReason"
-        }
-
-        lastBannerText = bannerLabel
-        lastBannerColor = bannerColor
 
         mainHandler.post {
             if (isUserDragging) return@post
-            setSignalBanner(bannerLabel, bannerColor)
+            val ctx = appContext
+
+            if (upperAction == "BUY" || upperAction == "SELL") {
+                activeSignalDir = upperAction
+                activeSignalScore = score
+                activeSignalExpiry = currentExpiry
+                outcomeLoggedForCurrentSignal = false
+                if (ctx != null) updateOutcomeButtonsState(ctx)
+
+                signalExpiresAtMs = System.currentTimeMillis() + 15_000L
+                mainHandler.removeCallbacks(entryCountdownRunnable)
+                mainHandler.post(entryCountdownRunnable)
+            } else {
+                stopEntryCountdown()
+                val shortReason = reasons.firstOrNull()?.take(22) ?: "Waiting"
+                val bannerLabel = "NO TRADE • $shortReason"
+                val bannerColor = Color.rgb(55, 58, 66)
+                lastBannerText = bannerLabel
+                lastBannerColor = bannerColor
+                setSignalBanner(bannerLabel, bannerColor)
+            }
+
             if (activeDrawerMode == DrawerMode.REASONING) {
                 drawerTitle?.text = "REASONING ($currentPair • $currentTimeframe)"
             }
@@ -818,6 +905,7 @@ object FloatingAnalyzerOverlay {
     }
 
     fun hide() {
+        stopEntryCountdown()
         try {
             appContext?.unregisterComponentCallbacks(configCallbacks)
         } catch (_: Exception) {
@@ -832,6 +920,7 @@ object FloatingAnalyzerOverlay {
         isUserDragging = false
         activeDrawerMode = DrawerMode.NONE
         lastOrientation = Configuration.ORIENTATION_UNDEFINED
+        savedDockedY = -1
 
         try {
             oldButton?.let { windowManager?.removeViewImmediate(it) }
@@ -852,5 +941,7 @@ object FloatingAnalyzerOverlay {
         historyText = null
         signalBanner = null
         logButton = null
+        winButton = null
+        lossButton = null
     }
 }
