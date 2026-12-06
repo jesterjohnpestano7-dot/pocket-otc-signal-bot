@@ -136,7 +136,6 @@ object SignalEngine {
         val score: Int,
         val reasons: List<String>
     )
-
     private fun scoreBuySide(
         curr: CandleBar,
         prev: CandleBar,
@@ -151,31 +150,31 @@ object SignalEngine {
         val isBullishTrend = snap.ema20 > snap.ema50
         if (isBullishTrend && snap.ema20 > snap.prevEma20) {
             score += 22
-            reasons.add("Bullish EMA 20/50 uptrend")
+            reasons.add("Bullish EMA 20/50")
         } else if (isBullishTrend) {
             score += 14
-            reasons.add("Price above rising EMA 50")
+            reasons.add("Above rising EMA 50")
         }
 
         // Rule 7: Dynamic EMA 20 Pullback Bounce OR Mid-Band Continuation (+18 pts)
         val touchedEma20 = curr.low <= snap.ema20 + srZone * 0.6 || prev.low <= snap.ema20 + srZone * 0.4
         if (touchedEma20 && curr.close > snap.ema20 && curr.isBullish) {
             score += 18
-            reasons.add("Clean bounce off EMA 20")
+            reasons.add("Bounce off EMA 20")
         } else if (isBullishTrend && curr.close > snap.ema20 && prev.close > snap.ema20 &&
             curr.isBullish && prev.isBullish && curr.close > prev.close
         ) {
             score += 14
-            reasons.add("Bullish trend continuation")
+            reasons.add("Bullish continuation")
         }
 
         // Rule 8: RSI 14 Oversold Reversal or Bullish Momentum Zone (+20 pts)
         if (snap.rsi14 <= 35.0 && snap.rsi14 > snap.prevRsi14) {
             score += 20
-            reasons.add("RSI oversold hook up (${snap.rsi14.toInt()})")
+            reasons.add("RSI hook up (${snap.rsi14.toInt()})")
         } else if (snap.rsi14 in 48.0..68.0 && snap.rsi14 > snap.prevRsi14) {
             score += 16
-            reasons.add("RSI bullish momentum (${snap.rsi14.toInt()})")
+            reasons.add("RSI bullish (${snap.rsi14.toInt()})")
         }
 
         // Rule 9: Bollinger Lower Band Touch & Re-Entry (+20 pts)
@@ -183,14 +182,14 @@ object SignalEngine {
             curr.close > snap.bbLower && curr.isBullish
         ) {
             score += 20
-            reasons.add("Bollinger lower band rejection")
+            reasons.add("BB lower rejection")
         }
 
         // Rule 10: Support Bounce (2–3 Touches) + Bullish Price Action (+25 pts)
         val sup = snap.nearestSupport
         if (sup != null && sup.touchCount in 2..3 && abs(curr.low - sup.price) <= srZone) {
             score += 15
-            reasons.add("Support bounce (${sup.touchCount}x level)")
+            reasons.add("Support bounce (${sup.touchCount}x)")
         }
 
         val currLowerRejection = curr.totalRange > 0.0 &&
@@ -207,16 +206,16 @@ object SignalEngine {
 
         if (isBullishEngulfing) {
             score += 16
-            reasons.add("Bullish engulfing candle")
+            reasons.add("Bullish engulfing")
         } else if (currLowerRejection) {
             score += 14
-            reasons.add("Strong lower rejection wick")
+            reasons.add("Lower wick rejection")
         } else if (prevLowerPinConfirm) {
             score += 13
-            reasons.add("Pin-bar bullish confirmation")
+            reasons.add("Pin-bar confirmation")
         } else if (threeBarMomentum) {
             score += 12
-            reasons.add("Sustained bullish push")
+            reasons.add("Bullish momentum")
         } else if (curr.isBullish && curr.bodyRatio >= 0.55) {
             score += 9
             reasons.add("Solid bullish close")
@@ -244,31 +243,31 @@ object SignalEngine {
         val isBearishTrend = snap.ema20 < snap.ema50
         if (isBearishTrend && snap.ema20 < snap.prevEma20) {
             score += 22
-            reasons.add("Bearish EMA 20/50 downtrend")
+            reasons.add("Bearish EMA 20/50")
         } else if (isBearishTrend) {
             score += 14
-            reasons.add("Price below falling EMA 50")
+            reasons.add("Below falling EMA 50")
         }
 
         // Rule 12: Dynamic EMA 20 Pullback Rejection OR Mid-Band Continuation (+18 pts)
         val touchedEma20 = curr.high >= snap.ema20 - srZone * 0.6 || prev.high >= snap.ema20 - srZone * 0.4
         if (touchedEma20 && curr.close < snap.ema20 && !curr.isBullish) {
             score += 18
-            reasons.add("Clean rejection at EMA 20")
+            reasons.add("Rejection at EMA 20")
         } else if (isBearishTrend && curr.close < snap.ema20 && prev.close < snap.ema20 &&
             !curr.isBullish && !prev.isBullish && curr.close < prev.close
         ) {
             score += 14
-            reasons.add("Bearish trend continuation")
+            reasons.add("Bearish continuation")
         }
 
         // Rule 13: RSI 14 Overbought Reversal or Bearish Momentum Zone (+20 pts)
         if (snap.rsi14 >= 65.0 && snap.rsi14 < snap.prevRsi14) {
             score += 20
-            reasons.add("RSI overbought hook down (${snap.rsi14.toInt()})")
+            reasons.add("RSI hook down (${snap.rsi14.toInt()})")
         } else if (snap.rsi14 in 32.0..52.0 && snap.rsi14 < snap.prevRsi14) {
             score += 16
-            reasons.add("RSI bearish momentum (${snap.rsi14.toInt()})")
+            reasons.add("RSI bearish (${snap.rsi14.toInt()})")
         }
 
         // Rule 14: Bollinger Upper Band Touch & Re-Entry (+20 pts)
@@ -276,14 +275,14 @@ object SignalEngine {
             curr.close < snap.bbUpper && !curr.isBullish
         ) {
             score += 20
-            reasons.add("Bollinger upper band rejection")
+            reasons.add("BB upper rejection")
         }
 
         // Rule 15: Resistance Rejection (2–3 Touches) + Bearish Price Action (+25 pts)
         val res = snap.nearestResistance
         if (res != null && res.touchCount in 2..3 && abs(curr.high - res.price) <= srZone) {
             score += 15
-            reasons.add("Resistance rejection (${res.touchCount}x level)")
+            reasons.add("Resistance reject (${res.touchCount}x)")
         }
 
         val currUpperRejection = curr.totalRange > 0.0 &&
@@ -300,16 +299,16 @@ object SignalEngine {
 
         if (isBearishEngulfing) {
             score += 16
-            reasons.add("Bearish engulfing candle")
+            reasons.add("Bearish engulfing")
         } else if (currUpperRejection) {
             score += 14
-            reasons.add("Strong upper rejection wick")
+            reasons.add("Upper wick rejection")
         } else if (prevUpperPinConfirm) {
             score += 13
-            reasons.add("Pin-bar bearish confirmation")
+            reasons.add("Pin-bar confirmation")
         } else if (threeBarMomentum) {
             score += 12
-            reasons.add("Sustained bearish push")
+            reasons.add("Bearish momentum")
         } else if (!curr.isBullish && curr.bodyRatio >= 0.55) {
             score += 9
             reasons.add("Solid bearish close")
