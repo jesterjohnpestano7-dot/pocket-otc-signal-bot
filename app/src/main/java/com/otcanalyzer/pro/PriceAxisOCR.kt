@@ -63,18 +63,25 @@ object PriceAxisOCR {
     }
 
     private val KNOWN_CURRENCY_CODES = setOf(
-        "AUD", "BRL", "CAD", "CHF", "CNH", "CNY", "COP", "CZK", "DKK", "EUR",
-        "GBP", "HKD", "HUF", "IDR", "INR", "JPY", "KRW", "MXN", "MYR", "NOK",
-        "NZD", "PHP", "PLN", "RUB", "SAR", "SEK", "SGD", "THB", "TRY", "TWD",
-        "USD", "VND", "ZAR", "BTC", "ETH", "LTC", "XRP", "SOL", "XAU", "XAG"
+        "AED", "AMD", "ARS", "AUD", "AZN", "BDT", "BHD", "BND", "BOB", "BRL",
+        "BYN", "CAD", "CHF", "CLP", "CNH", "CNY", "COP", "CRC", "CZK", "DKK",
+        "DOP", "DZD", "EGP", "ETB", "EUR", "GBP", "GEL", "GHS", "GTQ", "HKD",
+        "HNL", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD",
+        "JPY", "KES", "KGS", "KHR", "KRW", "KWD", "KZT", "LAK", "LBP", "LKR",
+        "MAD", "MDL", "MKD", "MMK", "MNT", "MUR", "MXN", "MYR", "MZN", "NGN",
+        "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PHP", "PKR", "PLN",
+        "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SEK", "SGD", "SYP",
+        "THB", "TJS", "TMT", "TND", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX",
+        "USD", "UYU", "UZS", "VES", "VND", "XAF", "XAG", "XAU", "XOF", "YER",
+        "ZAR", "ZMW", "BTC", "ETH", "LTC", "XRP", "SOL"
     )
 
     private val PAIR_REGEX = Regex("\\b([A-Z]{3,4})\\s*[/\\-]\\s*([A-Z]{3,4})\\b")
     private val COMPACT_FX_REGEX = Regex(
-        "\\b(EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURJPY|GBPJPY|EURGBP|AUDJPY|EURAUD|AUDCAD|AUDCHF|CADJPY|CHFJPY|EURCAD|EURCHF|EURNZD|GBPAUD|GBPCAD|GBPCHF|GBPNZD|NZDCAD|NZDCHF|NZDJPY|USDCOP|USDVND|USDPHP|USDBRL|USDINR|USDMXN|USDIDR|USDTHB|BTCUSD|ETHUSD|LTCUSD|XRPUSD|SOLUSD|XAUUSD|XAGUSD)\\b"
+        "\\b(EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURJPY|GBPJPY|EURGBP|AUDJPY|EURAUD|AUDCAD|AUDCHF|CADJPY|CHFJPY|EURCAD|EURCHF|EURNZD|GBPAUD|GBPCAD|GBPCHF|GBPNZD|NZDCAD|NZDCHF|NZDJPY|USDCOP|USDVND|USDPHP|USDBRL|USDINR|USDMXN|USDIDR|USDTHB|USDBDT|MADUSD|KESUSD|BHDCNY|QARCNY|YERUSD|BTCUSD|ETHUSD|LTCUSD|XRPUSD|SOLUSD|XAUUSD|XAGUSD)\\b"
     )
     private val SINGLE_TICKER_REGEX = Regex(
-        "\\b(CRYPTO\\s*IDX|GOLD|SILVER|OIL|BRENT|WTI|US30|US100|US500|NAS100|SPX500|GER30|GER40|UK100|JPN225|AAPL|TSLA|AMZN|MSFT|NVDA|GOOGL|META|NFLX|INTC|AMD|BA|JPM|V|MA)\\b"
+        "\\b(CRYPTO\\s*IDX|BITCOIN|ETHEREUM|CARDANO|SOLANA|RIPPLE|LITECOIN|DOGECOIN|POLKADOT|AVALANCHE|CHAINLINK|TONCOIN|TRON|POLYGON|GOLD|SILVER|OIL|BRENT|WTI|US30|US100|US500|NAS100|SPX500|GER30|GER40|UK100|JPN225|AAPL|TSLA|AMZN|MSFT|NVDA|GOOGL|META|NFLX|INTC|AMD|BA|JPM|V|MA)\\b"
     )
     private val OTC_REGEX = Regex("(?:\\bOTC\\b|_OTC\\b|\\(OTC\\))", RegexOption.IGNORE_CASE)
     private val TIMEFRAME_REGEX = Regex(
@@ -83,7 +90,6 @@ object PriceAxisOCR {
     )
     private val HMS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b")
     private val MS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2})\\b")
-
     fun analyze(
         bitmap: Bitmap,
         onComplete: (OCRResult) -> Unit
@@ -125,6 +131,7 @@ object PriceAxisOCR {
                 onComplete(OCRResult(labels = emptyList(), message = "OCR recognition failed"))
             }
     }
+
     private fun parseVisionText(
         visionText: Text,
         screenWidth: Int,
@@ -196,7 +203,6 @@ object PriceAxisOCR {
                 }
             }
         }
-
         val validatedLabels = filterConsistentPriceLabels(
             rawPriceLabels.sortedBy { it.centerY },
             screenHeight
@@ -273,6 +279,7 @@ object PriceAxisOCR {
         val dotIdx = priceText.indexOf('.')
         return if (dotIdx >= 0) priceText.length - dotIdx - 1 else 0
     }
+
     private fun filterConsistentPriceLabels(
         sortedByY: List<PriceLabel>,
         screenHeight: Int
@@ -332,7 +339,6 @@ object PriceAxisOCR {
 
         return monotonic
     }
-
     private fun computePriceScale(labels: List<PriceLabel>): PriceScale? {
         if (labels.size < 2) return null
 
@@ -391,6 +397,7 @@ object PriceAxisOCR {
         }
         return null
     }
+
     private fun extractAssetAndOtc(
         topLeftCandidates: List<Pair<Rect, String>>
     ): Pair<String?, Boolean> {
@@ -467,7 +474,7 @@ object PriceAxisOCR {
                     else -> null
                 }
 
-                if (seconds != null && seconds in 5..86400) {
+                if (seconds != null && seconds in 3..86400) {
                     return "$unit$num" to seconds
                 }
             }
@@ -500,7 +507,7 @@ object PriceAxisOCR {
                 val m = match.groupValues[2].toIntOrNull() ?: 0
                 val s = match.groupValues[3].toIntOrNull() ?: 0
                 val totalSec = h * 3600 + m * 60 + s
-                if (totalSec in 5..86400) return match.value to totalSec
+                if (totalSec in 3..14400) return match.value to totalSec
             }
         }
 
@@ -511,7 +518,7 @@ object PriceAxisOCR {
                 val m = match.groupValues[1].toIntOrNull() ?: 0
                 val s = match.groupValues[2].toIntOrNull() ?: 0
                 val totalSec = m * 60 + s
-                if (totalSec in 5..3600) return match.value to totalSec
+                if (totalSec in 3..3600) return match.value to totalSec
             }
         }
 
@@ -523,7 +530,7 @@ object PriceAxisOCR {
                 val m = match.groupValues[2].toIntOrNull() ?: 0
                 val s = match.groupValues[3].toIntOrNull() ?: 0
                 val totalSec = h * 3600 + m * 60 + s
-                if (totalSec in 5..86400) return match.value to totalSec
+                if (totalSec in 3..14400) return match.value to totalSec
             }
         }
 
@@ -537,7 +544,7 @@ object PriceAxisOCR {
         timeframeSeconds: Int?,
         screenWidth: Int
     ): Pair<String?, Int?> {
-        val maxAllowedSec = (timeframeSeconds ?: 3600).coerceAtLeast(5)
+        val maxAllowedSec = (timeframeSeconds ?: 3600).coerceAtLeast(3)
 
         val sortedChart = chartTimerCandidates.sortedByDescending { it.first.centerX() }
 
