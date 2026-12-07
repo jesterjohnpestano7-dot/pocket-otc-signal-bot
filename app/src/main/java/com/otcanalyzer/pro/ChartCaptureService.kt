@@ -545,10 +545,10 @@ class ChartCaptureService : Service() {
         }
     }
 
-    private fun saveVisionDebugSnapshot(
+        private fun saveVisionDebugSnapshot(
         source: Bitmap,
         labels: List<PriceAxisOCR.PriceLabel>,
-        region: ChartRegionDetector.ChartRegionResult,
+        region: ChartRegionDetector.RegionResult,
         candles: List<CandleColorDetector.ReconstructedCandle>
     ) {
         try {
@@ -560,20 +560,27 @@ class ChartCaptureService : Service() {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 3f
             paint.color = Color.YELLOW
-            canvas.drawRect(region.chartBounds, paint)
+            canvas.drawRect(
+                region.left.toFloat(),
+                region.top.toFloat(),
+                region.right.toFloat(),
+                region.bottom.toFloat(),
+                paint
+            )
 
             // 2. Cyan price-axis calibration lines
             paint.strokeWidth = 1.5f
             paint.color = Color.argb(130, 0, 229, 255)
             for (lbl in labels) {
                 canvas.drawLine(
-                    region.chartBounds.left.toFloat(),
+                    region.left.toFloat(),
                     lbl.centerY.toFloat(),
-                    region.chartBounds.right.toFloat(),
+                    region.right.toFloat(),
                     lbl.centerY.toFloat(),
                     paint
                 )
             }
+
 
             // 3. Reconstructed green/red candle bodies & wicks
             for (c in candles) {
