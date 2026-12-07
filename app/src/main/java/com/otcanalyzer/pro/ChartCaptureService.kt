@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -20,6 +23,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.util.DisplayMetrics
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.max
 
 class ChartCaptureService : Service() {
@@ -42,6 +47,10 @@ class ChartCaptureService : Service() {
     @Volatile
     private var isProcessingFrame = false
 
+    @Volatile
+    private var tradeLockedUntilMs = 0L
+
+    private var autoCooldownMs = 55_000L
     private var lastGear1WatchdogTime = 0L
     private var lastCountdownSeconds = -1
     private var candleEpochId = 0L
@@ -57,11 +66,12 @@ class ChartCaptureService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_DEFAULT_TIMEFRAME = "default_timeframe"
         const val EXTRA_DEFAULT_EXPIRY = "default_expiry"
+        const val EXTRA_AUTO_COOLDOWN_MS = "auto_cooldown_ms"
+        const val DEBUG_VISION_FILE = "last_vision_debug.png"
 
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
         private const val GEAR1_INTERVAL_MS = 1000L
-        private const val SIGNAL_COOLDOWN_MS = 30_000L
     }
 
     override fun onStartCommand(
@@ -80,6 +90,7 @@ class ChartCaptureService : Service() {
         intent.getStringExtra(EXTRA_DEFAULT_EXPIRY)?.takeIf { it.isNotBlank() }?.let {
             lastKnownExpiry = it
         }
+        autoCooldownMs = intent.getLongExtra(EXTRA_AUTO_COOLDOWN_MS, 55_000L).coerceAtLeast(15_000L)
 
         createNotificationChannel()
         notificationManager =
@@ -103,7 +114,6 @@ class ChartCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-
         try {
             val manager = getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
@@ -131,6 +141,16 @@ class ChartCaptureService : Service() {
                 )
             }
 
+            FloatingAnalyzerOverlay.setEntryConfirmedAction { expiryDurationMs ->
+                tradeLockedUntilMs = System.currentTimeMillis() + expiryDurationMs
+                updateNotification("Trade active • AUTO paused until expiry")
+            }
+
+            FloatingAnalyzerOverlay.setTradeClearedAction {
+                tradeLockedUntilMs = 0L
+                updateNotification("Trade closed • AUTO resumed")
+            }
+
             FloatingAnalyzerOverlay.setDemoOutcomeAction { isWin ->
                 AnalysisLogger.recordDemoOutcome(
                     context = this,
@@ -148,6 +168,7 @@ class ChartCaptureService : Service() {
 
         return START_NOT_STICKY
     }
+
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -396,10 +417,18 @@ class ChartCaptureService : Service() {
             }
             lastCountdownSeconds = countdownSec
 
+            val now = System.currentTimeMillis()
+            if (tradeLockedUntilMs > now) {
+                val secsLeft = ((tradeLockedUntilMs - now) / 1000L).coerceAtLeast(1L)
+                fullBitmap.recycle()
+                isProcessingFrame = false
+                updateNotification("Trade active (${secsLeft}s left) • AUTO paused")
+                return@analyze
+            }
+
             val triggerThreshold = if (tfSec < 60) 2 else 3
             val alreadyTriggeredThisCandle = (candleEpochId == lastTriggeredEpochId)
-            val now = System.currentTimeMillis()
-            val inCooldown = (now - lastActionableSignalTime) < SIGNAL_COOLDOWN_MS
+            val inCooldown = (now - lastActionableSignalTime) < autoCooldownMs
 
             if (countdownSec <= triggerThreshold && !alreadyTriggeredThisCandle && !inCooldown) {
                 lastTriggeredEpochId = candleEpochId
@@ -409,8 +438,8 @@ class ChartCaptureService : Service() {
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 val statusMsg = when {
-                    inCooldown -> "Cooldown active (30s) • Next candle ${meta.countdown ?: ""}"
-                    alreadyTriggeredThisCandle -> "Candle locked • Next candle ${meta.countdown ?: ""}"
+                    inCooldown -> "Cooldown (${autoCooldownMs / 1000}s) • Next ${meta.countdown ?: ""}"
+                    alreadyTriggeredThisCandle -> "Candle locked • Next ${meta.countdown ?: ""}"
                     else -> "Gear 1 ($lastKnownPair $lastKnownTimeframe) • Close in ${meta.countdown}"
                 }
                 updateNotification(statusMsg)
@@ -462,6 +491,8 @@ class ChartCaptureService : Service() {
                     ruler = scaleResult.ruler
                 )
 
+                saveVisionDebugSnapshot(fullBitmap, ocrResult.labels, regionResult, candleResult.candles)
+
                 val candleBars = candleResult.candles.map { CandleBar.fromReconstructed(it) }
                 val isLiveEdge = isManualTrigger || (scaleResult.liveEdge?.isAtLiveEdge == true)
 
@@ -469,21 +500,16 @@ class ChartCaptureService : Service() {
                     candles = candleBars,
                     metadata = meta,
                     isLiveEdge = isLiveEdge,
-                    isCleanChart = regionResult.isCleanChart
+                    isCleanChart = regionResult.isCleanChart,
+                    isAutoTrigger = !isManualTrigger
                 )
 
                 val recommendedExp = decision.expiry
                 lastKnownExpiry = recommendedExp
                 val elapsedMs = System.currentTimeMillis() - analysisStartTime
 
-                if (decision.isActionable) {
-                    if (!isManualTrigger) {
-                        lastActionableSignalTime = System.currentTimeMillis()
-                    }
-                    AlertFeedback.notifySignal(
-                        context = this,
-                        isBuy = decision.direction == TradeDirection.BUY
-                    )
+                if (decision.isActionable && !isManualTrigger) {
+                    lastActionableSignalTime = System.currentTimeMillis()
                 }
 
                 FloatingAnalyzerOverlay.updateSignal(
@@ -505,7 +531,7 @@ class ChartCaptureService : Service() {
                 )
 
                 val notifText = if (decision.isActionable) {
-                    "SIGNAL: ${decision.direction.name} ${decision.score}% ($pair $tf→$recommendedExp) [${elapsedMs}ms]"
+                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($pair $tf→$recommendedExp) [${elapsedMs}ms]"
                 } else {
                     "NO TRADE ($pair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
                 }
@@ -516,6 +542,61 @@ class ChartCaptureService : Service() {
                 fullBitmap.recycle()
                 isProcessingFrame = false
             }
+        }
+    }
+
+    private fun saveVisionDebugSnapshot(
+        source: Bitmap,
+        labels: List<PriceAxisOCR.PriceLabel>,
+        region: ChartRegionDetector.ChartRegionResult,
+        candles: List<CandleColorDetector.ReconstructedCandle>
+    ) {
+        try {
+            val debugBmp = source.copy(Bitmap.Config.ARGB_8888, true) ?: return
+            val canvas = Canvas(debugBmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            // 1. Yellow chart scan crop box
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f
+            paint.color = Color.YELLOW
+            canvas.drawRect(region.chartBounds, paint)
+
+            // 2. Cyan price-axis calibration lines
+            paint.strokeWidth = 1.5f
+            paint.color = Color.argb(130, 0, 229, 255)
+            for (lbl in labels) {
+                canvas.drawLine(
+                    region.chartBounds.left.toFloat(),
+                    lbl.centerY.toFloat(),
+                    region.chartBounds.right.toFloat(),
+                    lbl.centerY.toFloat(),
+                    paint
+                )
+            }
+
+            // 3. Reconstructed green/red candle bodies & wicks
+            for (c in candles) {
+                val color = if (c.isBullish) Color.rgb(0, 255, 130) else Color.rgb(255, 70, 90)
+                paint.color = color
+                paint.strokeWidth = 2f
+                canvas.drawLine(c.centerX.toFloat(), c.wickHighY.toFloat(), c.centerX.toFloat(), c.wickLowY.toFloat(), paint)
+                paint.style = Paint.Style.STROKE
+                canvas.drawRect(
+                    (c.centerX - 3).toFloat(),
+                    c.bodyTopY.toFloat(),
+                    (c.centerX + 3).toFloat(),
+                    c.bodyBottomY.toFloat(),
+                    paint
+                )
+            }
+
+            val outFile = File(cacheDir, DEBUG_VISION_FILE)
+            FileOutputStream(outFile).use { fos ->
+                debugBmp.compress(Bitmap.CompressFormat.PNG, 85, fos)
+            }
+            debugBmp.recycle()
+        } catch (_: Exception) {
         }
     }
 
@@ -560,6 +641,8 @@ class ChartCaptureService : Service() {
         FloatingAnalyzerOverlay.setAnalyzeAction(null)
         FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
         FloatingAnalyzerOverlay.setDemoOutcomeAction(null)
+        FloatingAnalyzerOverlay.setEntryConfirmedAction(null)
+        FloatingAnalyzerOverlay.setTradeClearedAction(null)
         FloatingAnalyzerOverlay.hide()
 
         imageReader?.setOnImageAvailableListener(null, null)
