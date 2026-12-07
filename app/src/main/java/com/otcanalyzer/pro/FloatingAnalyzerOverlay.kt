@@ -10,6 +10,10 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -35,6 +39,7 @@ object FloatingAnalyzerOverlay {
     private var overlayParams: WindowManager.LayoutParams? = null
 
     private var autoPill: TextView? = null
+    private var soundToggle: TextView? = null
     private var expandArrow: TextView? = null
     private var drawerContainer: LinearLayout? = null
     private var drawerTitle: TextView? = null
@@ -43,14 +48,21 @@ object FloatingAnalyzerOverlay {
     private var historyText: TextView? = null
     private var signalBanner: TextView? = null
     private var logButton: TextView? = null
+    private var entryButton: TextView? = null
     private var winButton: TextView? = null
     private var lossButton: TextView? = null
 
     private var analyzeAction: (() -> Unit)? = null
     private var autoModeChangedAction: ((Boolean) -> Unit)? = null
     private var demoOutcomeAction: ((Boolean) -> Unit)? = null
+    private var entryConfirmedAction: ((Long) -> Unit)? = null
+    private var tradeClearedAction: (() -> Unit)? = null
 
     private var isAutoEnabled: Boolean = true
+    private var isAlertSoundEnabled: Boolean = true
+    private var ttsEngine: TextToSpeech? = null
+    private var isTtsReady: Boolean = false
+
     private var isUserDragging: Boolean = false
     private var activeDrawerMode: DrawerMode = DrawerMode.NONE
     private var lastOrientation: Int = Configuration.ORIENTATION_UNDEFINED
@@ -62,11 +74,16 @@ object FloatingAnalyzerOverlay {
     private var lastBannerText: String = "NO TRADE • Waiting"
     private var lastBannerColor: Int = Color.rgb(55, 58, 66)
 
+    // Entry confirmation & outcome allowance tracking
+    private var hasActiveSignalForEntry: Boolean = false
+    private var confirmedEntriesCount: Int = 0
+    private var loggedOutcomesCount: Int = 0
+    private var lastActionTapMs: Long = 0L
+
     private var activeSignalDir: String = ""
     private var activeSignalScore: Int = 0
     private var activeSignalExpiry: String = "1m"
     private var signalExpiresAtMs: Long = 0L
-    private var outcomeLoggedForCurrentSignal: Boolean = true
     private var consecutiveLossPair: String = ""
     private var consecutiveLossCount: Int = 0
 
@@ -79,7 +96,12 @@ object FloatingAnalyzerOverlay {
             if (remainingMs <= 0L) {
                 signalExpiresAtMs = 0L
                 activeSignalDir = ""
-                val expiredText = "EXPIRED • Tap SCAN / AUTO"
+                val pending = (confirmedEntriesCount - loggedOutcomesCount).coerceAtLeast(0)
+                val expiredText = if (pending > 0) {
+                    "EXPIRED • Grade $pending entry"
+                } else {
+                    "EXPIRED • Tap SCAN / AUTO"
+                }
                 val expiredColor = Color.rgb(68, 72, 82)
                 lastBannerText = expiredText
                 lastBannerColor = expiredColor
@@ -88,11 +110,12 @@ object FloatingAnalyzerOverlay {
             }
 
             val secsLeft = ((remainingMs + 999L) / 1000L).toInt()
-            val isLate = secsLeft <= 5
+            val isLate = secsLeft <= 4
+            val entryTag = if (confirmedEntriesCount > 0) " [${confirmedEntriesCount}IN]" else ""
             val label = if (isLate) {
-                "LATE $activeSignalDir • $activeSignalExpiry • ${secsLeft}s"
+                "LATE $activeSignalDir • $activeSignalExpiry • ${secsLeft}s$entryTag"
             } else {
-                "$activeSignalDir $activeSignalScore% • $activeSignalExpiry • ${secsLeft}s"
+                "$activeSignalDir ${activeSignalScore}pts • $activeSignalExpiry • ${secsLeft}s$entryTag"
             }
             val color = when {
                 isLate -> Color.rgb(198, 128, 24)
@@ -119,6 +142,67 @@ object FloatingAnalyzerOverlay {
 
     private fun Int.dp(context: Context): Int =
         (this * context.resources.displayMetrics.density).toInt()
+    private fun initAlerts(context: Context) {
+        if (ttsEngine != null) return
+        try {
+            ttsEngine = TextToSpeech(context.applicationContext) { status ->
+                isTtsReady = (status == TextToSpeech.SUCCESS)
+                if (isTtsReady) {
+                    ttsEngine?.language = Locale.US
+                    ttsEngine?.setSpeechRate(1.08f)
+                }
+            }
+        } catch (_: Exception) {
+            isTtsReady = false
+        }
+    }
+
+    private fun triggerSignalAlert(context: Context, pair: String, dir: String, score: Int, expiry: String) {
+        if (!isAlertSoundEnabled) return
+
+        // Haptic vibration (double pulse for >= 68 pts high-confluence setups)
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val timings = if (score >= 68) longArrayOf(0, 160, 90, 180) else longArrayOf(0, 140)
+                    vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(if (score >= 68) 320L else 140L)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Offline Voice announcement
+        if (isTtsReady) {
+            try {
+                val spokenPair = pair
+                    .replace("OTC", "", ignoreCase = true)
+                    .replace("/", " ")
+                    .trim()
+                    .map { if (it.isLetter()) "$it " else "$it" }
+                    .joinToString("")
+                val spokenExpiry = when {
+                    expiry.endsWith("s") -> "${expiry.dropLast(1)} seconds"
+                    expiry.endsWith("h") -> "${expiry.dropLast(1)} hours"
+                    expiry == "1m" -> "1 minute"
+                    expiry.endsWith("m") -> "${expiry.dropLast(1)} minutes"
+                    else -> expiry
+                }
+                val prefix = if (score >= 68) "High confidence " else ""
+                val phrase = "$prefix$dir, $spokenPair, $spokenExpiry"
+                ttsEngine?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "otc_sig")
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private fun getRealBounds(context: Context): Pair<Int, Int> {
         val wm = windowManager ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also {
@@ -147,25 +231,27 @@ object FloatingAnalyzerOverlay {
             val y = (screenH * 0.66f).toInt().coerceIn(0, (screenH - heightPx - 8.dp(context)).coerceAtLeast(0))
             x to y
         } else {
-            val x = 16.dp(context).coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
-            val y = (screenH * 0.21f).toInt().coerceIn(0, (screenH - heightPx - 16.dp(context)).coerceAtLeast(0))
+            val x = ((screenW - widthPx) / 2).coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
+            val y = (screenH * 0.53f).toInt().coerceIn(0, (screenH - heightPx - 16.dp(context)).coerceAtLeast(0))
             x to y
         }
     }
+
     fun show(context: Context) {
         if (panel != null) return
 
         val appCtx = context.applicationContext ?: context
         appContext = appCtx
         windowManager = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        initAlerts(appCtx)
 
         val landscape = isLandscape(appCtx)
         lastOrientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
-        val panelWidthPx = if (landscape) 188.dp(appCtx) else 240.dp(appCtx)
+        val panelWidthPx = if (landscape) 204.dp(appCtx) else 256.dp(appCtx)
 
         val rootLayout = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(8.dp(appCtx), 6.dp(appCtx), 8.dp(appCtx), 6.dp(appCtx))
+            setPadding(7.dp(appCtx), 6.dp(appCtx), 7.dp(appCtx), 6.dp(appCtx))
             background = GradientDrawable().apply {
                 setColor(Color.argb(248, 22, 25, 32))
                 cornerRadius = 10.dp(appCtx).toFloat()
@@ -231,7 +317,6 @@ object FloatingAnalyzerOverlay {
             )
         )
         drawerContainer = drawer
-
         val header = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -241,18 +326,18 @@ object FloatingAnalyzerOverlay {
         val title = TextView(appCtx).apply {
             text = "OTC PRO"
             setTextColor(Color.WHITE)
-            textSize = 11.5f
+            textSize = 11f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(2.dp(appCtx), 2.dp(appCtx), 4.dp(appCtx), 2.dp(appCtx))
+            setPadding(2.dp(appCtx), 2.dp(appCtx), 3.dp(appCtx), 2.dp(appCtx))
         }
 
         val autoBtn = TextView(appCtx).apply {
             text = if (isAutoEnabled) "AUTO" else "MANUAL"
-            textSize = 9.5f
+            textSize = 9f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(6.dp(appCtx), 2.dp(appCtx), 6.dp(appCtx), 2.dp(appCtx))
+            setPadding(5.dp(appCtx), 2.dp(appCtx), 5.dp(appCtx), 2.dp(appCtx))
             background = createPillDrawable(
                 if (isAutoEnabled) Color.rgb(34, 160, 85) else Color.rgb(90, 95, 105)
             )
@@ -273,12 +358,31 @@ object FloatingAnalyzerOverlay {
         }
         autoPill = autoBtn
 
+        val soundBtn = TextView(appCtx).apply {
+            text = if (isAlertSoundEnabled) "🔊" else "🔇"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(5.dp(appCtx), 0, 3.dp(appCtx), 0)
+            setOnClickListener {
+                isAlertSoundEnabled = !isAlertSoundEnabled
+                text = if (isAlertSoundEnabled) "🔊" else "🔇"
+                if (!isAlertSoundEnabled) {
+                    try {
+                        ttsEngine?.stop()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        soundToggle = soundBtn
+
         val arrowBtn = TextView(appCtx).apply {
             text = "↑"
             textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(7.dp(appCtx), 0, 5.dp(appCtx), 0)
+            setPadding(5.dp(appCtx), 0, 4.dp(appCtx), 0)
             setOnClickListener { toggleDrawer(appCtx, rootLayout, DrawerMode.REASONING) }
         }
         expandArrow = arrowBtn
@@ -288,17 +392,19 @@ object FloatingAnalyzerOverlay {
             textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(6.dp(appCtx), 0, 4.dp(appCtx), 0)
+            setPadding(5.dp(appCtx), 0, 3.dp(appCtx), 0)
             setOnClickListener { minimize(appCtx) }
         }
 
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(autoBtn)
+        header.addView(soundBtn)
         header.addView(arrowBtn)
         header.addView(minimizeButton)
+
         val banner = TextView(appCtx).apply {
             text = lastBannerText
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             maxLines = 1
@@ -328,6 +434,11 @@ object FloatingAnalyzerOverlay {
         }
         logButton = logBtn
 
+        val inBtn = createMicroButton(appCtx, "+IN", Color.rgb(185, 118, 22)) {
+            confirmTradeEntry(appCtx)
+        }
+        entryButton = inBtn
+
         val winBtn = createMicroButton(appCtx, "✓W", Color.rgb(38, 120, 72)) {
             recordDemoOutcome(appCtx, true)
         }
@@ -338,29 +449,35 @@ object FloatingAnalyzerOverlay {
         }
         lossButton = lossBtn
 
-        updateOutcomeButtonsState(appCtx)
+        updateActionButtonsState(appCtx)
 
         actionBar.addView(
             scanBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-                marginEnd = 3.dp(appCtx)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f).apply {
+                marginEnd = 2.dp(appCtx)
             }
         )
         actionBar.addView(
             logBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 3.dp(appCtx)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+                marginEnd = 2.dp(appCtx)
+            }
+        )
+        actionBar.addView(
+            inBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.00f).apply {
+                marginEnd = 2.dp(appCtx)
             }
         )
         actionBar.addView(
             winBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
-                marginEnd = 3.dp(appCtx)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.80f).apply {
+                marginEnd = 2.dp(appCtx)
             }
         )
         actionBar.addView(
             lossBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f)
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.80f)
         )
 
         rootLayout.addView(
@@ -417,7 +534,6 @@ object FloatingAnalyzerOverlay {
             overlayParams = null
         }
     }
-
     fun onOrientationChanged(context: Context, forcedOrientation: Int? = null) {
         mainHandler.post {
             val params = overlayParams ?: return@post
@@ -453,7 +569,7 @@ object FloatingAnalyzerOverlay {
             }
 
             val currentPanel = panel ?: return@post
-            val targetWidth = if (isNowLandscape) 188.dp(context) else 240.dp(context)
+            val targetWidth = if (isNowLandscape) 204.dp(context) else 256.dp(context)
             val currentHeight = if (currentPanel.height > 0) currentPanel.height else 96.dp(context)
 
             params.width = targetWidth
@@ -471,6 +587,7 @@ object FloatingAnalyzerOverlay {
             }
         }
     }
+
     private fun toggleDrawer(context: Context, rootLayout: LinearLayout, targetMode: DrawerMode) {
         val drawer = drawerContainer ?: return
         val params = overlayParams ?: return
@@ -537,7 +654,7 @@ object FloatingAnalyzerOverlay {
 
     private fun loadHistoryRecords(context: Context) {
         val records = AnalysisLogger.readLatest(context, 10)
-        val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val formatter = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
 
         historyText?.text = if (records.isEmpty()) {
             "No saved analyses yet."
@@ -547,27 +664,82 @@ object FloatingAnalyzerOverlay {
                     val item = JSONObject(record)
                     val timestamp = item.optLong("timestamp", 0L)
                     val timeStr = if (timestamp > 0L) formatter.format(Date(timestamp)) else "--:--"
-                    val status = item.optString("status", "NO TRADE")
-                    val tf = item.optString("timeframe", currentTimeframe)
+                    val asset = item.optString("asset", currentPair)
+                    val type = item.optString("type", "SCAN")
+                    val dir = item.optString("direction", "NO_TRADE")
+                    val score = item.optInt("score", 0)
                     val exp = item.optString("expiry", currentExpiry)
-                    "#${records.size - index} [$timeStr] $status ($tf→$exp)"
+
+                    if (type == "OUTCOME") {
+                        val outcome = item.optString("outcome", "?")
+                        "#${records.size - index} [$timeStr] $outcome • $asset ($dir $exp)"
+                    } else if (dir == "BUY" || dir == "SELL") {
+                        "#${records.size - index} [$timeStr] $asset • $dir ${score}pts ($exp)"
+                    } else {
+                        "#${records.size - index} [$timeStr] $asset • NO TRADE"
+                    }
                 } catch (e: Exception) {
                     "Unreadable record"
                 }
             }.joinToString("\n──────────\n")
         }
     }
+    private fun parseExpiryToMillis(expiryStr: String): Long {
+        val clean = expiryStr.trim().lowercase(Locale.US)
+        return when {
+            clean.endsWith("s") -> (clean.dropLast(1).toLongOrNull() ?: 60L) * 1000L
+            clean.endsWith("h") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 3600_000L
+            clean.endsWith("m") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 60_000L
+            else -> 60_000L
+        }.coerceIn(3_000L, 14_400_000L)
+    }
 
-    private fun recordDemoOutcome(context: Context, isWin: Boolean) {
-        if (outcomeLoggedForCurrentSignal) {
-            setSignalBanner("ALREADY LOGGED • Scan first", Color.rgb(75, 78, 88))
+    private fun confirmTradeEntry(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastActionTapMs < 400L) return
+        if (!hasActiveSignalForEntry) {
+            setSignalBanner("NO SIGNAL • Scan first", Color.rgb(75, 78, 88))
+            return
+        }
+        if (confirmedEntriesCount >= 4) {
+            setSignalBanner("MAX 4 ENTRIES PER SIGNAL", Color.rgb(198, 120, 20))
             return
         }
 
-        outcomeLoggedForCurrentSignal = true
-        updateOutcomeButtonsState(context)
+        lastActionTapMs = now
+        confirmedEntriesCount++
+        updateActionButtonsState(context)
+
+        // Lock AUTO scan until this trade's expiry finishes (Trade-Lock Synchronization)
+        val lockMs = parseExpiryToMillis(activeSignalExpiry)
+        entryConfirmedAction?.invoke(lockMs)
+
+        val pending = confirmedEntriesCount - loggedOutcomesCount
+        val flashText = "✓ IN #$confirmedEntriesCount ($activeSignalExpiry lock • $pending)"
+        lastBannerText = flashText
+        lastBannerColor = Color.rgb(185, 118, 22)
+        setSignalBanner(flashText, lastBannerColor)
+    }
+
+    private fun recordDemoOutcome(context: Context, isWin: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now - lastActionTapMs < 500L) return
+
+        val remainingToLog = confirmedEntriesCount - loggedOutcomesCount
+        if (remainingToLog <= 0) {
+            setSignalBanner("TAP +IN WHEN ENTERING", Color.rgb(75, 78, 88))
+            return
+        }
+
+        lastActionTapMs = now
+        loggedOutcomesCount++
+        updateActionButtonsState(context)
         demoOutcomeAction?.invoke(isWin)
-        stopEntryCountdown()
+
+        val leftAfterThis = (confirmedEntriesCount - loggedOutcomesCount).coerceAtLeast(0)
+        if (leftAfterThis == 0) {
+            tradeClearedAction?.invoke()
+        }
 
         if (!isWin) {
             if (consecutiveLossPair == currentPair) {
@@ -580,10 +752,11 @@ object FloatingAnalyzerOverlay {
             consecutiveLossCount = 0
         }
 
+        val leftTag = if (leftAfterThis > 0) " ($leftAfterThis left)" else ""
         val flashText = when {
             !isWin && consecutiveLossCount >= 2 -> "⚠️ 2L ON $currentPair • SWITCH"
-            isWin -> "✓ SAVED WIN ($currentPair)"
-            else -> "✕ SAVED LOSS ($currentPair)"
+            isWin -> "✓ SAVED WIN$leftTag"
+            else -> "✕ SAVED LOSS$leftTag"
         }
         val flashColor = when {
             !isWin && consecutiveLossCount >= 2 -> Color.rgb(198, 120, 20)
@@ -596,22 +769,33 @@ object FloatingAnalyzerOverlay {
         setSignalBanner(flashText, flashColor)
     }
 
-    private fun updateOutcomeButtonsState(context: Context) {
-        val enabled = !outcomeLoggedForCurrentSignal
-        winButton?.apply {
-            isEnabled = enabled
-            alpha = if (enabled) 1f else 0.45f
+    private fun updateActionButtonsState(context: Context) {
+        val canEnter = hasActiveSignalForEntry && confirmedEntriesCount < 4
+        entryButton?.apply {
+            isEnabled = canEnter
+            alpha = if (canEnter) 1f else 0.45f
+            text = if (confirmedEntriesCount > 0) "+IN($confirmedEntriesCount)" else "+IN"
             background = createButtonDrawable(
                 context,
-                if (enabled) Color.rgb(38, 120, 72) else Color.rgb(65, 70, 80)
+                if (canEnter) Color.rgb(185, 118, 22) else Color.rgb(65, 70, 80)
+            )
+        }
+
+        val canGrade = (confirmedEntriesCount - loggedOutcomesCount) > 0
+        winButton?.apply {
+            isEnabled = canGrade
+            alpha = if (canGrade) 1f else 0.45f
+            background = createButtonDrawable(
+                context,
+                if (canGrade) Color.rgb(38, 120, 72) else Color.rgb(65, 70, 80)
             )
         }
         lossButton?.apply {
-            isEnabled = enabled
-            alpha = if (enabled) 1f else 0.45f
+            isEnabled = canGrade
+            alpha = if (canGrade) 1f else 0.45f
             background = createButtonDrawable(
                 context,
-                if (enabled) Color.rgb(150, 52, 52) else Color.rgb(65, 70, 80)
+                if (canGrade) Color.rgb(150, 52, 52) else Color.rgb(65, 70, 80)
             )
         }
     }
@@ -684,7 +868,7 @@ object FloatingAnalyzerOverlay {
             windowManager?.removeView(button)
 
             val landscape = isLandscape(context)
-            val targetWidth = if (landscape) 188.dp(context) else 240.dp(context)
+            val targetWidth = if (landscape) 204.dp(context) else 256.dp(context)
             params.width = targetWidth
             params.height = WindowManager.LayoutParams.WRAP_CONTENT
 
@@ -776,6 +960,7 @@ object FloatingAnalyzerOverlay {
             }
         }
     }
+
     fun setAnalyzeAction(action: (() -> Unit)?) {
         analyzeAction = action
     }
@@ -786,6 +971,14 @@ object FloatingAnalyzerOverlay {
 
     fun setDemoOutcomeAction(action: ((Boolean) -> Unit)?) {
         demoOutcomeAction = action
+    }
+
+    fun setEntryConfirmedAction(action: ((Long) -> Unit)?) {
+        entryConfirmedAction = action
+    }
+
+    fun setTradeClearedAction(action: (() -> Unit)?) {
+        tradeClearedAction = action
     }
 
     fun isAutoScanEnabled(): Boolean = isAutoEnabled
@@ -805,9 +998,13 @@ object FloatingAnalyzerOverlay {
     ) {
         if (isUserDragging) return
 
-        if (currentPair != "OTC PAIR" && pair != "UNKNOWN" && currentPair != pair) {
+        val isPairSwitch = currentPair != "OTC PAIR" && pair != "UNKNOWN" && currentPair != pair
+        if (isPairSwitch) {
             stopEntryCountdown()
-            outcomeLoggedForCurrentSignal = true
+            hasActiveSignalForEntry = false
+            confirmedEntriesCount = 0
+            loggedOutcomesCount = 0
+            tradeClearedAction?.invoke()
         }
 
         currentPair = pair
@@ -821,17 +1018,26 @@ object FloatingAnalyzerOverlay {
             val ctx = appContext
 
             if (upperAction == "BUY" || upperAction == "SELL") {
+                hasActiveSignalForEntry = true
+                if (confirmedEntriesCount == loggedOutcomesCount) {
+                    confirmedEntriesCount = 0
+                    loggedOutcomesCount = 0
+                }
                 activeSignalDir = upperAction
                 activeSignalScore = score
                 activeSignalExpiry = currentExpiry
-                outcomeLoggedForCurrentSignal = false
-                if (ctx != null) updateOutcomeButtonsState(ctx)
+                if (ctx != null) {
+                    updateActionButtonsState(ctx)
+                    triggerSignalAlert(ctx, currentPair, upperAction, score, currentExpiry)
+                }
 
-                signalExpiresAtMs = System.currentTimeMillis() + 15_000L
+                signalExpiresAtMs = System.currentTimeMillis() + 12_000L
                 mainHandler.removeCallbacks(entryCountdownRunnable)
                 mainHandler.post(entryCountdownRunnable)
             } else {
                 stopEntryCountdown()
+                hasActiveSignalForEntry = false
+                if (ctx != null) updateActionButtonsState(ctx)
                 val shortReason = reasons.firstOrNull()?.take(22) ?: "Waiting"
                 val bannerLabel = "NO TRADE • $shortReason"
                 val bannerColor = Color.rgb(55, 58, 66)
@@ -880,11 +1086,11 @@ object FloatingAnalyzerOverlay {
     private fun createMicroButton(context: Context, label: String, bgColor: Int, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 10f
+            textSize = 9.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             maxLines = 1
-            setPadding(4.dp(context), 5.dp(context), 4.dp(context), 5.dp(context))
+            setPadding(2.dp(context), 5.dp(context), 2.dp(context), 5.dp(context))
             background = createButtonDrawable(context, bgColor)
             setOnClickListener { onClick() }
         }
@@ -907,6 +1113,14 @@ object FloatingAnalyzerOverlay {
     fun hide() {
         stopEntryCountdown()
         try {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
+        } catch (_: Exception) {
+        }
+        ttsEngine = null
+        isTtsReady = false
+
+        try {
             appContext?.unregisterComponentCallbacks(configCallbacks)
         } catch (_: Exception) {
         }
@@ -921,6 +1135,9 @@ object FloatingAnalyzerOverlay {
         activeDrawerMode = DrawerMode.NONE
         lastOrientation = Configuration.ORIENTATION_UNDEFINED
         savedDockedY = -1
+        hasActiveSignalForEntry = false
+        confirmedEntriesCount = 0
+        loggedOutcomesCount = 0
 
         try {
             oldButton?.let { windowManager?.removeViewImmediate(it) }
@@ -933,6 +1150,7 @@ object FloatingAnalyzerOverlay {
         }
 
         autoPill = null
+        soundToggle = null
         expandArrow = null
         drawerContainer = null
         drawerTitle = null
@@ -941,6 +1159,7 @@ object FloatingAnalyzerOverlay {
         historyText = null
         signalBanner = null
         logButton = null
+        entryButton = null
         winButton = null
         lossButton = null
     }
