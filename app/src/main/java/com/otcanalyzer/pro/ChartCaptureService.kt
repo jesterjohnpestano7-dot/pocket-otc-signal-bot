@@ -548,7 +548,7 @@ class ChartCaptureService : Service() {
         private fun saveVisionDebugSnapshot(
         source: Bitmap,
         labels: List<PriceAxisOCR.PriceLabel>,
-        region:         region: ChartRegionDetector.ChartRegion,
+        region: ChartRegionDetector.ChartRegion,
         candles: List<CandleColorDetector.ReconstructedCandle>
     ) {
         try {
