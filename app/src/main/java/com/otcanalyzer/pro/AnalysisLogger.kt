@@ -1,6 +1,7 @@
 package com.otcanalyzer.pro
 
 import android.content.Context
+import android.content.res.Configuration
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -27,7 +28,8 @@ object AnalysisLogger {
         val direction: String = "NO_TRADE",
         val score: Int = 0,
         val reasons: List<String> = emptyList(),
-        val outcome: String = "PENDING"
+        val outcome: String = "PENDING",
+        val orientation: String = "UNKNOWN"
     )
 
     data class AuditSummary(
@@ -41,11 +43,25 @@ object AnalysisLogger {
 
     private val executor = Executors.newSingleThreadExecutor()
 
+    private fun detectOrientationLabel(context: Context): String {
+        val orientation = context.resources.configuration.orientation
+        return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            "LANDSCAPE"
+        } else {
+            "PORTRAIT"
+        }
+    }
+
     fun log(
         context: Context,
         entry: AnalysisEntry
     ) {
         val appContext = context.applicationContext
+        val resolvedOrientation = if (entry.orientation == "UNKNOWN") {
+            detectOrientationLabel(appContext)
+        } else {
+            entry.orientation
+        }
 
         executor.execute {
             try {
@@ -58,6 +74,7 @@ object AnalysisLogger {
                     put("direction", entry.direction)
                     put("score", entry.score)
                     put("outcome", entry.outcome)
+                    put("orientation", resolvedOrientation)
                     put("reasons", entry.reasons.joinToString(" | "))
                     put("quality", entry.quality)
                     put("zoom", entry.zoom)
@@ -97,11 +114,11 @@ object AnalysisLogger {
                 candleSummary = candleSummary,
                 processingMs = processingMs,
                 status = if (decision.isActionable) "SIGNAL_${decision.direction.name}" else "NO_TRADE",
-                outcome = if (decision.isActionable) "PENDING" else "SKIPPED"
+                outcome = if (decision.isActionable) "PENDING" else "SKIPPED",
+                orientation = detectOrientationLabel(context)
             )
         )
     }
-
     fun recordDemoOutcome(
         context: Context,
         isWin: Boolean,
@@ -110,6 +127,7 @@ object AnalysisLogger {
     ) {
         val appContext = context.applicationContext
         val outcomeLabel = if (isWin) "WIN" else "LOSS"
+        val currentOrientation = detectOrientationLabel(appContext)
 
         executor.execute {
             try {
@@ -119,6 +137,7 @@ object AnalysisLogger {
                 var lastExpiry = "1m"
                 var lastDir = "UNKNOWN"
                 var lastScore = 0
+                var lastOrientation = currentOrientation
 
                 if (file.exists()) {
                     val lastSignalLine = file.readLines()
@@ -133,6 +152,7 @@ object AnalysisLogger {
                         lastExpiry = prevJson.optString("expiry", lastExpiry)
                         lastDir = prevJson.optString("direction", lastDir)
                         lastScore = prevJson.optInt("score", 0)
+                        lastOrientation = prevJson.optString("orientation", currentOrientation)
                     }
                 }
                 val record = JSONObject().apply {
@@ -144,6 +164,7 @@ object AnalysisLogger {
                     put("direction", lastDir)
                     put("score", lastScore)
                     put("outcome", outcomeLabel)
+                    put("orientation", lastOrientation)
                     put("status", "DEMO_$outcomeLabel")
                 }
 
@@ -167,6 +188,7 @@ object AnalysisLogger {
             var losses = 0
             val pairStats = linkedMapOf<String, IntArray>()
             val expiryStats = linkedMapOf<String, IntArray>()
+            val modeStats = linkedMapOf<String, IntArray>()
 
             for (line in file.readLines()) {
                 if (line.isBlank()) continue
@@ -186,6 +208,12 @@ object AnalysisLogger {
                         val expKey = if (rawExp == "00:01:00") "1m" else if (rawExp == "00:03:00") "3m" else rawExp
                         val eArr = expiryStats.getOrPut(expKey) { intArrayOf(0, 0) }
                         if (isWin) eArr[0]++ else eArr[1]++
+
+                        val modeKey = obj.optString("orientation", "UNKNOWN")
+                        if (modeKey == "PORTRAIT" || modeKey == "LANDSCAPE") {
+                            val mArr = modeStats.getOrPut(modeKey) { intArrayOf(0, 0) }
+                            if (isWin) mArr[0]++ else mArr[1]++
+                        }
                     }
                 } else {
                     totalScans++
@@ -195,7 +223,6 @@ object AnalysisLogger {
                     }
                 }
             }
-
             val graded = wins + losses
             val winRate = if (graded > 0) (wins * 100.0) / graded else 0.0
 
@@ -215,8 +242,16 @@ object AnalysisLogger {
                     "$exp: $wr% (${wl[0]}W/${wl[1]}L)"
                 }
 
+            val modeBreakdown = modeStats.entries
+                .filter { (it.value[0] + it.value[1]) > 0 }
+                .joinToString(" | ") { (mode, wl) ->
+                    val wr = (wl[0] * 100) / (wl[0] + wl[1])
+                    "$mode: $wr% (${wl[0]}W/${wl[1]}L)"
+                }
+
             val sb = StringBuilder()
             sb.append(String.format(Locale.US, "Overall: %dW / %dL (%.1f%% WR) • Signals: %d", wins, losses, winRate, totalSignals))
+            if (modeBreakdown.isNotEmpty()) sb.append("\nMode: $modeBreakdown")
             if (expBreakdown.isNotEmpty()) sb.append("\nExpiry: $expBreakdown")
             if (topPairs.isNotEmpty()) sb.append("\nPairs: $topPairs")
 
@@ -255,7 +290,7 @@ object AnalysisLogger {
         limit: Int = 15
     ): List<String> {
         val rawLines = readLatest(context, limit)
-        val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
 
         return rawLines.mapNotNull { line ->
             try {
@@ -267,13 +302,14 @@ object AnalysisLogger {
                 val exp = obj.optString("expiry", "1m")
                 val dir = obj.optString("direction", "NO_TRADE")
                 val score = obj.optInt("score", 0)
+                val mode = obj.optString("orientation", "").take(4)
 
                 if (type == "OUTCOME") {
                     val outcome = obj.optString("outcome", "?")
-                    "[$timeStr] $outcome — $asset ($tf→$exp) $dir"
+                    "[$timeStr] $outcome • $asset ($mode $tf→$exp) $dir"
                 } else {
                     val ms = obj.optLong("processingMs", 0L)
-                    "[$timeStr] $asset $tf→$exp • $dir ($score/100, ${ms}ms)"
+                    "[$timeStr] $asset ($mode $tf→$exp) • $dir (${score}pts, ${ms}ms)"
                 }
             } catch (e: Exception) {
                 null
