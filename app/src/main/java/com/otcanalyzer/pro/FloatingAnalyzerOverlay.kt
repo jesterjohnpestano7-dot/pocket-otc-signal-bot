@@ -708,6 +708,107 @@ object FloatingAnalyzerOverlay {
         return container
     }
 
+    private fun confirmEntry() {
+        if (!hasActiveSignalForEntry) return
+        if (confirmedEntriesCount >= 4) return
+
+        confirmedEntriesCount++
+        refreshActionButtonsState()
+
+        val expiryMs = parseExpiryToMillis(currentExpiryLabel)
+        onEntryConfirmed?.invoke(expiryMs)
+
+        appendHistory("→ ENTRY #$confirmedEntriesCount ($currentPairLabel $currentExpiryLabel)")
+        setSignalBanner(
+            text = "IN #$confirmedEntriesCount ($currentExpiryLabel) • W/L",
+            bgColor = Color.rgb(14, 116, 144)
+        )
+    }
+
+    private fun parseExpiryToMillis(exp: String): Long {
+        val clean = exp.trim().lowercase(Locale.US)
+        return when {
+            clean.endsWith("s") -> (clean.dropLast(1).toLongOrNull() ?: 60L) * 1000L
+            clean.endsWith("m") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 60_000L
+            clean.endsWith("h") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 3_600_000L
+            else -> 60_000L
+        }.coerceIn(5_000L, 14_400_000L)
+    }
+
+    private fun refreshActionButtonsState() {
+        val canAddEntry = hasActiveSignalForEntry && confirmedEntriesCount < 4
+        val remainingToGrade = confirmedEntriesCount - loggedOutcomesCount
+        val canGrade = remainingToGrade > 0
+
+        entryButton?.text = if (confirmedEntriesCount > 0) "+IN($confirmedEntriesCount)" else "+IN"
+        entryButton?.alpha = if (canAddEntry) 1.0f else 0.45f
+        entryButton?.isEnabled = canAddEntry
+
+        winButton?.alpha = if (canGrade) 1.0f else 0.40f
+        lossButton?.alpha = if (canGrade) 1.0f else 0.40f
+        winButton?.isEnabled = canGrade
+        lossButton?.isEnabled = canGrade
+    }
+
+    private fun toggleDrawerMode(targetMode: DrawerMode) {
+        val drawer = drawerContainer ?: return
+        val ctx = appContext ?: return
+
+        activeDrawerMode = if (activeDrawerMode == targetMode) {
+            DrawerMode.NONE
+        } else {
+            targetMode
+        }
+
+        when (activeDrawerMode) {
+            DrawerMode.NONE -> {
+                drawer.visibility = View.GONE
+                expandArrow?.text = "↑"
+                logButton?.background = createButtonDrawable(ctx, Color.rgb(71, 85, 105))
+            }
+            DrawerMode.REASONING -> {
+                drawer.visibility = View.VISIBLE
+                drawerTitle?.text = "REASONING ($currentPairLabel)"
+                reasoningText?.visibility = View.VISIBLE
+                historyScroll?.visibility = View.GONE
+                expandArrow?.text = "↓"
+                logButton?.background = createButtonDrawable(ctx, Color.rgb(71, 85, 105))
+            }
+            DrawerMode.HISTORY -> {
+                drawer.visibility = View.VISIBLE
+                drawerTitle?.text = "DEMO HISTORY (${scanHistory.size})"
+                reasoningText?.visibility = View.GONE
+                historyScroll?.visibility = View.VISIBLE
+                expandArrow?.text = "↑"
+                logButton?.background = createButtonDrawable(ctx, Color.rgb(14, 116, 144))
+            }
+        }
+
+        panel?.post { clampInsideScreen(ctx) }
+    }
+
+    private fun updateAutoPillUI() {
+        autoPill?.apply {
+            text = if (isAutoScan) "AUTO" else "MAN"
+            background = createPillDrawable(
+                if (isAutoScan) Color.rgb(16, 185, 129) else Color.rgb(100, 116, 139)
+            )
+        }
+    }
+
+    private fun collapse() {
+        isExpanded = false
+        panel?.visibility = View.GONE
+        miniButton?.visibility = View.VISIBLE
+        appContext?.let { clampInsideScreen(it) }
+    }
+
+    private fun expand() {
+        isExpanded = true
+        miniButton?.visibility = View.GONE
+        panel?.visibility = View.VISIBLE
+        appContext?.let { clampInsideScreen(it) }
+    }
     private fun recordOutcome(isWin: Boolean) {
         val remainingToGrade = confirmedEntriesCount - loggedOutcomesCount
         if (remainingToGrade <= 0) return
