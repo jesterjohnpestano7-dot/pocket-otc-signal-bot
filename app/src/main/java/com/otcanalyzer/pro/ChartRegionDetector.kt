@@ -93,7 +93,6 @@ object ChartRegionDetector {
         }
         return safeStartX to activity
     }
-
     private fun scanVerticalActivity(
         bitmap: Bitmap,
         startX: Int,
@@ -137,8 +136,8 @@ object ChartRegionDetector {
 
         val isLandscape = bitmap.width > bitmap.height
 
-        // Mask out top header, bottom trade/time panel, and right price axis / BUY-SELL trade panel
-        val searchLeft = (bitmap.width * 0.02).toInt()
+        // Exclude top pair flag / header pills & bottom trade panel while keeping full wick headroom
+        val searchLeft = (bitmap.width * 0.01).toInt()
         val ocrAxisLeft = priceLabels?.minOfOrNull { it.bounds.left }
         val defaultRight = if (isLandscape) {
             (bitmap.width * 0.61).toInt()
@@ -151,25 +150,23 @@ object ChartRegionDetector {
             defaultRight
         }
 
-        // In portrait, exclude the bottom BUY/SELL buttons (y >= 67%); in landscape, exclude bottom time axis (y >= 88%)
-        val searchTop = if (isLandscape) (bitmap.height * 0.14).toInt() else (bitmap.height * 0.13).toInt()
-        val searchBottom = if (isLandscape) (bitmap.height * 0.88).toInt() else (bitmap.height * 0.67).toInt()
+        val searchTop = if (isLandscape) (bitmap.height * 0.27).toInt() else (bitmap.height * 0.21).toInt()
+        val searchBottom = if (isLandscape) (bitmap.height * 0.89).toInt() else (bitmap.height * 0.66).toInt()
 
         val (offsetX, horizontal) = scanHorizontalActivity(
             bitmap, searchLeft, searchRight, searchTop, searchBottom
         )
 
         val maxHorizontal = horizontal.maxOrNull() ?: 0
-        val horizontalThreshold = maxOf(1, (maxHorizontal * 0.12f).toInt())
+        val horizontalThreshold = maxOf(1, (maxHorizontal * 0.10f).toInt())
         val activeColumns = horizontal.indices.filter { horizontal[it] >= horizontalThreshold }
 
         val (offsetY, vertical) = scanVerticalActivity(
             bitmap, searchLeft, searchRight, searchTop, searchBottom
         )
 
-        val maxVertical = vertical.maxOrNull() ?: 0
-        val verticalThreshold = maxOf(1, (maxVertical * 0.12f).toInt())
-        val activeRows = vertical.indices.filter { vertical[it] >= verticalThreshold }
+        // Threshold = 1 ensures thin single-pixel upper/lower wicks are never clipped
+        val activeRows = vertical.indices.filter { vertical[it] >= 1 }
 
         if (activeColumns.isEmpty() || activeRows.isEmpty()) {
             return ChartRegion(
@@ -179,25 +176,25 @@ object ChartRegionDetector {
             )
         }
 
-        val pad = 12
-        val left = (offsetX + activeColumns.first() * SCAN_STEP - pad)
+        val padX = 14
+        val padY = 22
+        val left = (offsetX + activeColumns.first() * SCAN_STEP - padX)
             .coerceAtLeast(searchLeft)
-        val right = (offsetX + activeColumns.last() * SCAN_STEP + SCAN_STEP + pad)
+        val right = (offsetX + activeColumns.last() * SCAN_STEP + SCAN_STEP + padX)
             .coerceAtMost(searchRight)
-        val top = (offsetY + activeRows.first() * SCAN_STEP - pad)
+        val top = (offsetY + activeRows.first() * SCAN_STEP - padY)
             .coerceAtLeast(searchTop)
-        val bottom = (offsetY + activeRows.last() * SCAN_STEP + SCAN_STEP + pad)
+        val bottom = (offsetY + activeRows.last() * SCAN_STEP + SCAN_STEP + padY)
             .coerceAtMost(searchBottom)
 
         val width = right - left
         val height = bottom - top
-
         val candlePixels = countCandlePixels(bitmap, left, top, right, bottom)
         val (bgColor, isClean) = evaluateCanvasCleanliness(bitmap, left, top, right, bottom)
 
         val isValid =
             width >= bitmap.width * 0.25f &&
-            height >= bitmap.height * 0.20f &&
+            height >= bitmap.height * 0.18f &&
             candlePixels >= 10
 
         val confidence = (
