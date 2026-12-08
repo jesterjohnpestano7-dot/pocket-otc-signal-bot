@@ -2,6 +2,7 @@ package com.otcanalyzer.pro
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 object SignalEngine {
@@ -10,6 +11,7 @@ object SignalEngine {
     private const val PREFERRED_EMA50_CANDLES = 35
     private const val MIN_CONFLUENCE_SCORE = 52
     private const val MIN_DIRECTION_MARGIN = 16
+    private const val MIN_RECOMMENDED_PAYOUT = 80
 
     fun evaluate(
         candles: List<CandleBar>,
@@ -29,6 +31,14 @@ object SignalEngine {
             return blocked(
                 assetLabel, tfLabel, fallbackExpiry,
                 "Need $MIN_CANDLES candles (${candles.size}) [$calTag]"
+            )
+        }
+
+        // OHLC Geometry Sanity Validation before indicator math
+        if (!hasValidOhlcGeometry(candles)) {
+            return blocked(
+                assetLabel, tfLabel, fallbackExpiry,
+                "Invalid OHLC candle geometry [$calTag]"
             )
         }
 
@@ -94,6 +104,13 @@ object SignalEngine {
         if (warmUpPenalty > 0) {
             candidateReasons.add("Short EMA50 (${effectiveCandles.size} bars, -5)")
         }
+
+        // Separate execution-quality payout check (never alters 0–100 technical score)
+        val payoutPct = metadata?.payoutPercent
+        if (payoutPct != null && payoutPct < MIN_RECOMMENDED_PAYOUT) {
+            candidateReasons.add("⚠️ Low payout ${payoutPct}% (<80%)")
+        }
+
         val recommendedExpiry = if (isBuyLead) buyEval.recommendedExpiry else sellEval.recommendedExpiry
 
         // Strict Last-Candle Color & EMA 20 Price-Position Lock
@@ -127,13 +144,10 @@ object SignalEngine {
             }
         }
 
-        // Final Confluence Threshold Check
+        // Final Confluence Threshold Check (displays full auditable math breakdown)
         if (topScore < MIN_CONFLUENCE_SCORE || margin < MIN_DIRECTION_MARGIN) {
-            val summary = if (candidateReasons.isNotEmpty()) {
-                listOf("Score $topScore/100 (B:${buyEval.score} S:${sellEval.score}) [$calTag]") + candidateReasons.take(2)
-            } else {
-                listOf("Mixed signals (B:${buyEval.score} vs S:${sellEval.score}) [$calTag]")
-            }
+            val headerLine = "Score $topScore/100 (B:${buyEval.score} S:${sellEval.score}) [$calTag]"
+            val summary = listOf(headerLine) + candidateReasons
             return SignalDecision(
                 direction = TradeDirection.NO_TRADE,
                 score = topScore,
@@ -157,9 +171,17 @@ object SignalEngine {
             timeframe = tfLabel,
             expiry = recommendedExpiry,
             gatekeeperPassed = true,
-            reasons = candidateReasons.take(4),
+            reasons = candidateReasons,
             indicators = snap
         )
+    }
+
+    private fun hasValidOhlcGeometry(candles: List<CandleBar>): Boolean {
+        return candles.all { c ->
+            c.open > 0.0 && c.high > 0.0 && c.low > 0.0 && c.close > 0.0 &&
+                c.high >= max(c.open, c.close) - 1e-9 &&
+                c.low <= min(c.open, c.close) + 1e-9
+        }
     }
 
     private data class SideEvaluation(
@@ -261,14 +283,20 @@ object SignalEngine {
         }
 
         val lastFive = candles.takeLast(5)
-        if (lastFive.size == 5 && lastFive.all { it.isBullish }) score -= 14
+        if (lastFive.size == 5 && lastFive.all { it.isBullish }) {
+            score -= 14
+            reasons.add("5-bar exhaustion (-14)")
+        }
         val res = snap.nearestResistance
         val distToWallAtr = if (res != null && res.price >= curr.close && snap.atr14 > 0.0) {
             (res.price - curr.close) / snap.atr14
         } else {
             99.0
         }
-        if (distToWallAtr <= 0.60) score -= 14
+        if (distToWallAtr <= 0.60) {
+            score -= 14
+            reasons.add("Near resistance (-14)")
+        }
 
         val expiryRec = computeDynamicExpiry(
             tfSec = tfSec,
@@ -374,14 +402,20 @@ object SignalEngine {
         }
 
         val lastFive = candles.takeLast(5)
-        if (lastFive.size == 5 && lastFive.all { !it.isBullish }) score -= 14
+        if (lastFive.size == 5 && lastFive.all { !it.isBullish }) {
+            score -= 14
+            reasons.add("5-bar exhaustion (-14)")
+        }
         val sup = snap.nearestSupport
         val distToWallAtr = if (sup != null && sup.price <= curr.close && snap.atr14 > 0.0) {
             (curr.close - sup.price) / snap.atr14
         } else {
             99.0
         }
-        if (distToWallAtr <= 0.60) score -= 14
+        if (distToWallAtr <= 0.60) {
+            score -= 14
+            reasons.add("Near support (-14)")
+        }
 
         val expiryRec = computeDynamicExpiry(
             tfSec = tfSec,
@@ -408,7 +442,6 @@ object SignalEngine {
             score >= 62 && currBodyToAtr < 0.70 && distToWallAtr > 3.0 -> 5
             else -> 3
         }
-        // Pocket Option OTC bounds: 3 seconds min to 4 hours (14400s) max
         val rawSeconds = (tfSec * candleMultiplier).coerceIn(5, 14400)
         return formatExpirySeconds(rawSeconds)
     }
