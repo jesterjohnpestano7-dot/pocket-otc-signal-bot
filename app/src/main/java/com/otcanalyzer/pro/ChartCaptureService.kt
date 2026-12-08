@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import java.io.File
 import java.io.FileOutputStream
@@ -48,15 +49,18 @@ class ChartCaptureService : Service() {
     private var isProcessingFrame = false
 
     @Volatile
-    private var tradeLockedUntilMs = 0L
+    private var tradeLockedUntilElapsedMs = 0L
 
     private var autoCooldownMs = 55_000L
-    private var lastGear1WatchdogTime = 0L
+    private var lastGear1WatchdogElapsedMs = 0L
+    private var lastAutoGear2SuccessElapsedMs = 0L
+    private var lastActionableSignalElapsedMs = 0L
+
     private var lastCountdownSeconds = -1
     private var candleEpochId = 0L
     private var lastTriggeredEpochId = -1L
-    private var lastActionableSignalTime = 0L
 
+    private var gear1ConfirmedPair: String? = null
     private var lastKnownPair = "OTC PAIR"
     private var lastKnownTimeframe = "M1"
     private var lastKnownExpiry = "1m"
@@ -142,12 +146,15 @@ class ChartCaptureService : Service() {
             }
 
             FloatingAnalyzerOverlay.setEntryConfirmedAction { expiryDurationMs ->
-                tradeLockedUntilMs = System.currentTimeMillis() + expiryDurationMs
+                tradeLockedUntilElapsedMs = SystemClock.elapsedRealtime() + expiryDurationMs
                 updateNotification("Trade active • AUTO paused until expiry")
+                captureSilentJournalFrame { cleanBmp ->
+                    AnalysisLogger.recordTradeJournalEntry(this, cleanBmp)
+                }
             }
 
             FloatingAnalyzerOverlay.setTradeClearedAction {
-                tradeLockedUntilMs = 0L
+                tradeLockedUntilElapsedMs = 0L
                 updateNotification("Trade closed • AUTO resumed")
             }
 
@@ -158,6 +165,9 @@ class ChartCaptureService : Service() {
                     assetOverride = lastKnownPair,
                     timeframeOverride = lastKnownTimeframe
                 )
+                captureSilentJournalFrame { cleanBmp ->
+                    AnalysisLogger.recordTradeJournalResult(this, cleanBmp, isWin)
+                }
             }
 
             updateNotification("Gear 1 Watchdog active (1s eco scan)")
@@ -169,6 +179,51 @@ class ChartCaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun acquireCleanBitmapFromReader(): Bitmap? {
+        var freshImg: Image? = null
+        return try {
+            freshImg = imageReader?.acquireLatestImage()
+            if (freshImg != null) {
+                val plane = freshImg.planes[0]
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                if (pixelStride > 0) {
+                    val rowPadding = max(0, rowStride - pixelStride * freshImg.width)
+                    val paddedW = freshImg.width + rowPadding / pixelStride
+                    val padded = Bitmap.createBitmap(paddedW, freshImg.height, Bitmap.Config.ARGB_8888)
+                    plane.buffer.rewind()
+                    padded.copyPixelsFromBuffer(plane.buffer)
+                    val cropped = Bitmap.createBitmap(padded, 0, 0, freshImg.width, freshImg.height)
+                    padded.recycle()
+                    cropped
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            freshImg?.close()
+        }
+    }
+
+    private fun captureSilentJournalFrame(onCaptured: (Bitmap) -> Unit) {
+        val handler = captureHandler ?: return
+        FloatingAnalyzerOverlay.setCaptureHidden(true)
+        handler.postDelayed({
+            var snap: Bitmap? = null
+            try {
+                snap = acquireCleanBitmapFromReader()
+            } finally {
+                FloatingAnalyzerOverlay.setCaptureHidden(false)
+            }
+            if (snap != null) {
+                try {
+                    onCaptured(snap)
+                } finally {
+                    if (!snap.isRecycled) snap.recycle()
+                }
+            }
+        }, 70L)
+    }
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -288,15 +343,15 @@ class ChartCaptureService : Service() {
                 return
             }
 
-            val now = System.currentTimeMillis()
+            val nowElapsed = SystemClock.elapsedRealtime()
             val isManual = manualScanRequested
             val isAuto = FloatingAnalyzerOverlay.isAutoScanEnabled()
 
             if (!isManual) {
-                if (!isAuto || now - lastGear1WatchdogTime < GEAR1_INTERVAL_MS) {
+                if (!isAuto || nowElapsed - lastGear1WatchdogElapsedMs < GEAR1_INTERVAL_MS) {
                     return
                 }
-                lastGear1WatchdogTime = now
+                lastGear1WatchdogElapsedMs = nowElapsed
             }
 
             val plane = image.planes[0]
@@ -354,27 +409,10 @@ class ChartCaptureService : Service() {
     ) {
         FloatingAnalyzerOverlay.setCaptureHidden(true)
         captureHandler?.postDelayed({
-            var freshImg: Image? = null
             var cleanBitmap: Bitmap? = null
             try {
-                freshImg = imageReader?.acquireLatestImage()
-                if (freshImg != null) {
-                    val plane = freshImg.planes[0]
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    if (pixelStride > 0) {
-                        val rowPadding = max(0, rowStride - pixelStride * freshImg.width)
-                        val paddedW = freshImg.width + rowPadding / pixelStride
-                        val padded = Bitmap.createBitmap(paddedW, freshImg.height, Bitmap.Config.ARGB_8888)
-                        plane.buffer.rewind()
-                        padded.copyPixelsFromBuffer(plane.buffer)
-                        cleanBitmap = Bitmap.createBitmap(padded, 0, 0, freshImg.width, freshImg.height)
-                        padded.recycle()
-                    }
-                }
-            } catch (_: Exception) {
+                cleanBitmap = acquireCleanBitmapFromReader()
             } finally {
-                freshImg?.close()
                 FloatingAnalyzerOverlay.setCaptureHidden(false)
             }
 
@@ -397,18 +435,21 @@ class ChartCaptureService : Service() {
 
             val meta = ocrResult.metadata
             val countdownSec = meta.countdownSeconds
-            val tfSec = meta.timeframeSeconds ?: 60
+            val tfSec = (meta.timeframeSeconds ?: 60).coerceAtLeast(5)
 
             if (meta.asset != null) {
-                lastKnownPair = if (meta.isOtc) "${meta.asset} OTC" else meta.asset
+                val detected = if (meta.isOtc) "${meta.asset} OTC" else meta.asset
+                gear1ConfirmedPair = detected
+                lastKnownPair = detected
             }
             if (meta.timeframe != null) lastKnownTimeframe = meta.timeframe
             if (meta.expiry != null) lastKnownExpiry = meta.expiry
 
             if (countdownSec == null) {
+                lastCountdownSeconds = -1
                 fullBitmap.recycle()
                 isProcessingFrame = false
-                updateNotification("Gear 1: Waiting for live chart timer...")
+                updateNotification("Gear 1: Syncing candle timer...")
                 return@analyze
             }
 
@@ -417,20 +458,30 @@ class ChartCaptureService : Service() {
             }
             lastCountdownSeconds = countdownSec
 
-            val now = System.currentTimeMillis()
-            if (tradeLockedUntilMs > now) {
-                val secsLeft = ((tradeLockedUntilMs - now) / 1000L).coerceAtLeast(1L)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (tradeLockedUntilElapsedMs > nowElapsed) {
+                val secsLeft = ((tradeLockedUntilElapsedMs - nowElapsed) / 1000L).coerceAtLeast(1L)
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 updateNotification("Trade active (${secsLeft}s left) • AUTO paused")
                 return@analyze
             }
 
+            // Monotonic 75% per-candle lockout floor (e.g. 45s on M1) across ALL AUTO scans
+            val minCandleLockoutMs = (tfSec * 750L).coerceAtLeast(3000L)
+            val inPerCandleLockout = lastAutoGear2SuccessElapsedMs > 0L &&
+                (nowElapsed - lastAutoGear2SuccessElapsedMs) < minCandleLockoutMs
+
             val triggerThreshold = if (tfSec < 60) 2 else 3
             val alreadyTriggeredThisCandle = (candleEpochId == lastTriggeredEpochId)
-            val inCooldown = (now - lastActionableSignalTime) < autoCooldownMs
+            val inSignalCooldown = lastActionableSignalElapsedMs > 0L &&
+                (nowElapsed - lastActionableSignalElapsedMs) < autoCooldownMs
 
-            if (countdownSec <= triggerThreshold && !alreadyTriggeredThisCandle && !inCooldown) {
+            if (countdownSec <= triggerThreshold &&
+                !alreadyTriggeredThisCandle &&
+                !inPerCandleLockout &&
+                !inSignalCooldown
+            ) {
                 lastTriggeredEpochId = candleEpochId
                 updateNotification("Gear 2: Candle closing (${meta.countdown}) — running full scan...")
                 captureCleanGear2Frame(fullBitmap, isManualTrigger = false)
@@ -438,8 +489,8 @@ class ChartCaptureService : Service() {
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 val statusMsg = when {
-                    inCooldown -> "Cooldown (${autoCooldownMs / 1000}s) • Next ${meta.countdown ?: ""}"
-                    alreadyTriggeredThisCandle -> "Candle locked • Next ${meta.countdown ?: ""}"
+                    inSignalCooldown -> "Cooldown (${autoCooldownMs / 1000}s) • Next ${meta.countdown ?: ""}"
+                    inPerCandleLockout || alreadyTriggeredThisCandle -> "Candle locked • Next ${meta.countdown ?: ""}"
                     else -> "Gear 1 ($lastKnownPair $lastKnownTimeframe) • Close in ${meta.countdown}"
                 }
                 updateNotification(statusMsg)
@@ -450,7 +501,7 @@ class ChartCaptureService : Service() {
         fullBitmap: Bitmap,
         isManualTrigger: Boolean
     ) {
-        val analysisStartTime = System.currentTimeMillis()
+        val analysisStartElapsed = SystemClock.elapsedRealtime()
 
         val qualityResult = ChartQualityDetector.analyze(fullBitmap)
         if (!qualityResult.isReadable) {
@@ -472,15 +523,50 @@ class ChartCaptureService : Service() {
         PriceAxisOCR.analyze(fullBitmap) { ocrResult ->
             try {
                 val meta = ocrResult.metadata
-                val pair = when {
+                val liveDetectedPair = when {
                     meta.asset != null && meta.isOtc -> "${meta.asset} OTC"
                     meta.asset != null -> meta.asset
-                    else -> lastKnownPair
+                    else -> null
                 }
+
+                // Strict Pair-Mismatch Lock: never carry over a stale pair when live OCR is unreadable or mismatched
+                if (liveDetectedPair == null) {
+                    val safePairLabel = gear1ConfirmedPair ?: "UNKNOWN PAIR"
+                    FloatingAnalyzerOverlay.updateSignal(
+                        pair = safePairLabel,
+                        timeframe = meta.timeframe ?: lastKnownTimeframe,
+                        expiry = lastKnownExpiry,
+                        action = "NO_TRADE",
+                        score = 0,
+                        countdown = meta.countdown ?: "--:--",
+                        reasons = listOf("Pair unreadable on chart • Rescanning")
+                    )
+                    updateNotification("Blocked: Live pair unreadable")
+                    return@analyze
+                }
+
+                if (!isManualTrigger && gear1ConfirmedPair != null &&
+                    !gear1ConfirmedPair.equals(liveDetectedPair, ignoreCase = true)
+                ) {
+                    gear1ConfirmedPair = liveDetectedPair
+                    lastKnownPair = liveDetectedPair
+                    FloatingAnalyzerOverlay.updateSignal(
+                        pair = liveDetectedPair,
+                        timeframe = meta.timeframe ?: lastKnownTimeframe,
+                        expiry = lastKnownExpiry,
+                        action = "NO_TRADE",
+                        score = 0,
+                        countdown = meta.countdown ?: "--:--",
+                        reasons = listOf("Pair switched to $liveDetectedPair • Re-syncing")
+                    )
+                    updateNotification("Pair switched ($liveDetectedPair) • Re-syncing")
+                    return@analyze
+                }
+
                 val tf = meta.timeframe ?: lastKnownTimeframe
                 val cd = meta.countdown ?: "00:00"
-
-                lastKnownPair = pair
+                lastKnownPair = liveDetectedPair
+                gear1ConfirmedPair = liveDetectedPair
                 lastKnownTimeframe = tf
 
                 val scaleResult = VerticalScaleDetector.calibrate(fullBitmap, ocrResult)
@@ -506,14 +592,27 @@ class ChartCaptureService : Service() {
 
                 val recommendedExp = decision.expiry
                 lastKnownExpiry = recommendedExp
-                val elapsedMs = System.currentTimeMillis() - analysisStartTime
+                val nowDoneElapsed = SystemClock.elapsedRealtime()
+                val elapsedMs = nowDoneElapsed - analysisStartElapsed
 
-                if (decision.isActionable && !isManualTrigger) {
-                    lastActionableSignalTime = System.currentTimeMillis()
+                if (!isManualTrigger) {
+                    lastAutoGear2SuccessElapsedMs = nowDoneElapsed
+                    if (decision.isActionable) {
+                        lastActionableSignalElapsedMs = nowDoneElapsed
+                    }
+                }
+
+                if (decision.isActionable) {
+                    AnalysisLogger.startTradeJournalSignal(
+                        context = this,
+                        cleanBitmap = fullBitmap,
+                        decision = decision,
+                        scaleSummary = scaleResult.message
+                    )
                 }
 
                 FloatingAnalyzerOverlay.updateSignal(
-                    pair = pair,
+                    pair = liveDetectedPair,
                     timeframe = tf,
                     expiry = recommendedExp,
                     action = decision.direction.name,
@@ -527,13 +626,14 @@ class ChartCaptureService : Service() {
                     decision = decision,
                     processingMs = elapsedMs,
                     scaleSummary = scaleResult.message,
-                    candleSummary = candleResult.message
+                    candleSummary = candleResult.message,
+                    payoutPercent = meta.payoutPercent
                 )
 
                 val notifText = if (decision.isActionable) {
-                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($pair $tf→$recommendedExp) [${elapsedMs}ms]"
+                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($liveDetectedPair $tf→$recommendedExp) [${elapsedMs}ms]"
                 } else {
-                    "NO TRADE ($pair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
+                    "NO TRADE ($liveDetectedPair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
                 }
                 updateNotification(notifText)
             } catch (e: Exception) {
@@ -545,7 +645,7 @@ class ChartCaptureService : Service() {
         }
     }
 
-        private fun saveVisionDebugSnapshot(
+    private fun saveVisionDebugSnapshot(
         source: Bitmap,
         labels: List<PriceAxisOCR.PriceLabel>,
         region: ChartRegionDetector.ChartRegion,
@@ -556,7 +656,6 @@ class ChartCaptureService : Service() {
             val canvas = Canvas(debugBmp)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-            // 1. Yellow chart scan crop box
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 3f
             paint.color = Color.YELLOW
@@ -568,7 +667,6 @@ class ChartCaptureService : Service() {
                 paint
             )
 
-            // 2. Cyan price-axis calibration lines
             paint.strokeWidth = 1.5f
             paint.color = Color.argb(130, 0, 229, 255)
             for (lbl in labels) {
@@ -581,8 +679,6 @@ class ChartCaptureService : Service() {
                 )
             }
 
-
-            // 3. Reconstructed green/red candle bodies & wicks
             for (c in candles) {
                 val color = if (c.isBullish) Color.rgb(0, 255, 130) else Color.rgb(255, 70, 90)
                 paint.color = color
@@ -674,3 +770,4 @@ class ChartCaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+
