@@ -51,10 +51,14 @@ class ChartCaptureService : Service() {
     @Volatile
     private var tradeLockedUntilElapsedMs = 0L
 
+    private val cachedFrameLock = Any()
+    private var lastCleanFrameCopy: Bitmap? = null
+
     private var autoCooldownMs = 55_000L
     private var lastGear1WatchdogElapsedMs = 0L
     private var lastAutoGear2SuccessElapsedMs = 0L
     private var lastActionableSignalElapsedMs = 0L
+    private var chartReappearedElapsedMs = 0L
 
     private var lastCountdownSeconds = -1
     private var candleEpochId = 0L
@@ -76,8 +80,8 @@ class ChartCaptureService : Service() {
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
         private const val GEAR1_INTERVAL_MS = 1000L
+        private const val APP_SWITCH_SETTLE_MS = 2500L
     }
-
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
@@ -118,6 +122,7 @@ class ChartCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
         try {
             val manager = getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
@@ -178,6 +183,24 @@ class ChartCaptureService : Service() {
 
         return START_NOT_STICKY
     }
+    private fun updateCachedCleanFrame(source: Bitmap) {
+        if (source.isRecycled) return
+        val copy = source.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        synchronized(cachedFrameLock) {
+            lastCleanFrameCopy?.takeIf { !it.isRecycled }?.recycle()
+            lastCleanFrameCopy = copy
+        }
+    }
+
+    private fun getFallbackCleanBitmap(): Bitmap? {
+        synchronized(cachedFrameLock) {
+            val cached = lastCleanFrameCopy
+            if (cached != null && !cached.isRecycled) {
+                return cached.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            return null
+        }
+    }
 
     private fun acquireCleanBitmapFromReader(): Bitmap? {
         var freshImg: Image? = null
@@ -195,6 +218,7 @@ class ChartCaptureService : Service() {
                     padded.copyPixelsFromBuffer(plane.buffer)
                     val cropped = Bitmap.createBitmap(padded, 0, 0, freshImg.width, freshImg.height)
                     padded.recycle()
+                    updateCachedCleanFrame(cropped)
                     cropped
                 } else null
             } else null
@@ -211,7 +235,7 @@ class ChartCaptureService : Service() {
         handler.postDelayed({
             var snap: Bitmap? = null
             try {
-                snap = acquireCleanBitmapFromReader()
+                snap = acquireCleanBitmapFromReader() ?: getFallbackCleanBitmap()
             } finally {
                 FloatingAnalyzerOverlay.setCaptureHidden(false)
             }
@@ -224,6 +248,7 @@ class ChartCaptureService : Service() {
             }
         }, 70L)
     }
+
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -235,7 +260,6 @@ class ChartCaptureService : Service() {
 
         return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
     }
-
     private fun startCapture() {
         val (width, height, density) = queryDisplayMetrics()
         currentCaptureWidth = width
@@ -318,6 +342,7 @@ class ChartCaptureService : Service() {
             oldReader?.close()
 
             lastCountdownSeconds = -1
+            chartReappearedElapsedMs = SystemClock.elapsedRealtime()
             FloatingAnalyzerOverlay.onOrientationChanged(this)
         } catch (e: Exception) {
             updateNotification("Rotation resize error: ${e.message}")
@@ -420,6 +445,7 @@ class ChartCaptureService : Service() {
                 fallbackBitmap.recycle()
                 runGear2FullAnalysis(cleanBitmap, isManualTrigger)
             } else {
+                updateCachedCleanFrame(fallbackBitmap)
                 runGear2FullAnalysis(fallbackBitmap, isManualTrigger)
             }
         }, 65L)
@@ -433,12 +459,16 @@ class ChartCaptureService : Service() {
         PriceAxisOCR.analyze(quarterBitmap) { ocrResult ->
             quarterBitmap.recycle()
 
+            val nowElapsed = SystemClock.elapsedRealtime()
             val meta = ocrResult.metadata
             val countdownSec = meta.countdownSeconds
             val tfSec = (meta.timeframeSeconds ?: 60).coerceAtLeast(5)
 
             if (meta.asset != null) {
                 val detected = if (meta.isOtc) "${meta.asset} OTC" else meta.asset
+                if (gear1ConfirmedPair == null) {
+                    chartReappearedElapsedMs = nowElapsed
+                }
                 gear1ConfirmedPair = detected
                 lastKnownPair = detected
             }
@@ -447,6 +477,7 @@ class ChartCaptureService : Service() {
 
             if (countdownSec == null) {
                 lastCountdownSeconds = -1
+                gear1ConfirmedPair = null
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 updateNotification("Gear 1: Syncing candle timer...")
@@ -458,12 +489,19 @@ class ChartCaptureService : Service() {
             }
             lastCountdownSeconds = countdownSec
 
-            val nowElapsed = SystemClock.elapsedRealtime()
             if (tradeLockedUntilElapsedMs > nowElapsed) {
                 val secsLeft = ((tradeLockedUntilElapsedMs - nowElapsed) / 1000L).coerceAtLeast(1L)
                 fullBitmap.recycle()
                 isProcessingFrame = false
                 updateNotification("Trade active (${secsLeft}s left) • AUTO paused")
+                return@analyze
+            }
+
+            // 2.5s settle guard after returning from another app so transition frames don't double-fire
+            if (chartReappearedElapsedMs > 0L && (nowElapsed - chartReappearedElapsedMs) < APP_SWITCH_SETTLE_MS) {
+                fullBitmap.recycle()
+                isProcessingFrame = false
+                updateNotification("Settling chart after app switch...")
                 return@analyze
             }
 
@@ -483,6 +521,7 @@ class ChartCaptureService : Service() {
                 !inSignalCooldown
             ) {
                 lastTriggeredEpochId = candleEpochId
+                lastAutoGear2SuccessElapsedMs = nowElapsed
                 updateNotification("Gear 2: Candle closing (${meta.countdown}) — running full scan...")
                 captureCleanGear2Frame(fullBitmap, isManualTrigger = false)
             } else {
@@ -502,6 +541,7 @@ class ChartCaptureService : Service() {
         isManualTrigger: Boolean
     ) {
         val analysisStartElapsed = SystemClock.elapsedRealtime()
+        updateCachedCleanFrame(fullBitmap)
 
         val qualityResult = ChartQualityDetector.analyze(fullBitmap)
         if (!qualityResult.isReadable) {
@@ -595,11 +635,9 @@ class ChartCaptureService : Service() {
                 val nowDoneElapsed = SystemClock.elapsedRealtime()
                 val elapsedMs = nowDoneElapsed - analysisStartElapsed
 
-                if (!isManualTrigger) {
-                    lastAutoGear2SuccessElapsedMs = nowDoneElapsed
-                    if (decision.isActionable) {
-                        lastActionableSignalElapsedMs = nowDoneElapsed
-                    }
+                lastAutoGear2SuccessElapsedMs = nowDoneElapsed
+                if (!isManualTrigger && decision.isActionable) {
+                    lastActionableSignalElapsedMs = nowDoneElapsed
                 }
 
                 if (decision.isActionable) {
@@ -748,6 +786,11 @@ class ChartCaptureService : Service() {
         FloatingAnalyzerOverlay.setTradeClearedAction(null)
         FloatingAnalyzerOverlay.hide()
 
+        synchronized(cachedFrameLock) {
+            lastCleanFrameCopy?.takeIf { !it.isRecycled }?.recycle()
+            lastCleanFrameCopy = null
+        }
+
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         imageReader?.close()
@@ -770,4 +813,3 @@ class ChartCaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-
