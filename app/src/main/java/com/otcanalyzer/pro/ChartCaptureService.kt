@@ -51,8 +51,8 @@ class ChartCaptureService : Service() {
     @Volatile
     private var tradeLockedUntilElapsedMs = 0L
 
-    private val cachedFrameLock = Any()
-    private var lastCleanFrameCopy: Bitmap? = null
+    @Volatile
+    private var pendingJournalCallback: ((Bitmap) -> Unit)? = null
 
     private var autoCooldownMs = 55_000L
     private var lastGear1WatchdogElapsedMs = 0L
@@ -183,22 +183,22 @@ class ChartCaptureService : Service() {
 
         return START_NOT_STICKY
     }
-    private fun updateCachedCleanFrame(source: Bitmap) {
-        if (source.isRecycled) return
-        val copy = source.copy(Bitmap.Config.ARGB_8888, false) ?: return
-        synchronized(cachedFrameLock) {
-            lastCleanFrameCopy?.takeIf { !it.isRecycled }?.recycle()
-            lastCleanFrameCopy = copy
-        }
-    }
-
-    private fun getFallbackCleanBitmap(): Bitmap? {
-        synchronized(cachedFrameLock) {
-            val cached = lastCleanFrameCopy
-            if (cached != null && !cached.isRecycled) {
-                return cached.copy(Bitmap.Config.ARGB_8888, false)
-            }
-            return null
+    private fun extractBitmapFromImage(image: Image): Bitmap? {
+        return try {
+            val plane = image.planes[0]
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            if (pixelStride <= 0) return null
+            val rowPadding = max(0, rowStride - pixelStride * image.width)
+            val paddedWidth = image.width + rowPadding / pixelStride
+            val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+            plane.buffer.rewind()
+            padded.copyPixelsFromBuffer(plane.buffer)
+            val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+            padded.recycle()
+            cropped
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -206,22 +206,7 @@ class ChartCaptureService : Service() {
         var freshImg: Image? = null
         return try {
             freshImg = imageReader?.acquireLatestImage()
-            if (freshImg != null) {
-                val plane = freshImg.planes[0]
-                val pixelStride = plane.pixelStride
-                val rowStride = plane.rowStride
-                if (pixelStride > 0) {
-                    val rowPadding = max(0, rowStride - pixelStride * freshImg.width)
-                    val paddedW = freshImg.width + rowPadding / pixelStride
-                    val padded = Bitmap.createBitmap(paddedW, freshImg.height, Bitmap.Config.ARGB_8888)
-                    plane.buffer.rewind()
-                    padded.copyPixelsFromBuffer(plane.buffer)
-                    val cropped = Bitmap.createBitmap(padded, 0, 0, freshImg.width, freshImg.height)
-                    padded.recycle()
-                    updateCachedCleanFrame(cropped)
-                    cropped
-                } else null
-            } else null
+            if (freshImg != null) extractBitmapFromImage(freshImg) else null
         } catch (_: Exception) {
             null
         } finally {
@@ -230,23 +215,14 @@ class ChartCaptureService : Service() {
     }
 
     private fun captureSilentJournalFrame(onCaptured: (Bitmap) -> Unit) {
-        val handler = captureHandler ?: return
         FloatingAnalyzerOverlay.setCaptureHidden(true)
-        handler.postDelayed({
-            var snap: Bitmap? = null
-            try {
-                snap = acquireCleanBitmapFromReader() ?: getFallbackCleanBitmap()
-            } finally {
+        pendingJournalCallback = onCaptured
+        captureHandler?.postDelayed({
+            if (pendingJournalCallback != null) {
+                pendingJournalCallback = null
                 FloatingAnalyzerOverlay.setCaptureHidden(false)
             }
-            if (snap != null) {
-                try {
-                    onCaptured(snap)
-                } finally {
-                    if (!snap.isRecycled) snap.recycle()
-                }
-            }
-        }, 70L)
+        }, 650L)
     }
 
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
@@ -260,6 +236,7 @@ class ChartCaptureService : Service() {
 
         return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
     }
+
     private fun startCapture() {
         val (width, height, density) = queryDisplayMetrics()
         currentCaptureWidth = width
@@ -301,7 +278,6 @@ class ChartCaptureService : Service() {
             captureHandler
         )
     }
-
     private fun checkAndHandleRotation() {
         val (width, height, density) = queryDisplayMetrics()
         if (width <= 0 || height <= 0) return
@@ -348,13 +324,29 @@ class ChartCaptureService : Service() {
             updateNotification("Rotation resize error: ${e.message}")
         }
     }
+
     private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
         var fullBitmap: Bitmap? = null
-        var paddedBitmap: Bitmap? = null
 
         try {
             image = reader.acquireLatestImage() ?: return
+
+            // Fulfill pending Trade Journal live snapshot immediately on fresh compositor frame
+            val journalCb = pendingJournalCallback
+            if (journalCb != null) {
+                pendingJournalCallback = null
+                val liveSnap = extractBitmapFromImage(image)
+                FloatingAnalyzerOverlay.setCaptureHidden(false)
+                if (liveSnap != null) {
+                    try {
+                        journalCb(liveSnap)
+                    } finally {
+                        if (!liveSnap.isRecycled) liveSnap.recycle()
+                    }
+                }
+                return
+            }
 
             if (isProcessingFrame) {
                 return
@@ -379,34 +371,7 @@ class ChartCaptureService : Service() {
                 lastGear1WatchdogElapsedMs = nowElapsed
             }
 
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            if (pixelStride <= 0) return
-
-            val rowPadding = max(0, rowStride - pixelStride * image.width)
-            val paddedWidth = image.width + rowPadding / pixelStride
-
-            paddedBitmap = Bitmap.createBitmap(
-                paddedWidth,
-                image.height,
-                Bitmap.Config.ARGB_8888
-            )
-            buffer.rewind()
-            paddedBitmap.copyPixelsFromBuffer(buffer)
-
-            fullBitmap = Bitmap.createBitmap(
-                paddedBitmap,
-                0,
-                0,
-                image.width,
-                image.height
-            )
-
-            paddedBitmap.recycle()
-            paddedBitmap = null
-
+            fullBitmap = extractBitmapFromImage(image)
             val frameForPipeline = fullBitmap ?: return
             fullBitmap = null
 
@@ -423,11 +388,9 @@ class ChartCaptureService : Service() {
             updateNotification("Image processing error")
         } finally {
             fullBitmap?.recycle()
-            paddedBitmap?.recycle()
             image?.close()
         }
     }
-
     private fun captureCleanGear2Frame(
         fallbackBitmap: Bitmap,
         isManualTrigger: Boolean
@@ -445,7 +408,6 @@ class ChartCaptureService : Service() {
                 fallbackBitmap.recycle()
                 runGear2FullAnalysis(cleanBitmap, isManualTrigger)
             } else {
-                updateCachedCleanFrame(fallbackBitmap)
                 runGear2FullAnalysis(fallbackBitmap, isManualTrigger)
             }
         }, 65L)
@@ -541,7 +503,6 @@ class ChartCaptureService : Service() {
         isManualTrigger: Boolean
     ) {
         val analysisStartElapsed = SystemClock.elapsedRealtime()
-        updateCachedCleanFrame(fullBitmap)
 
         val qualityResult = ChartQualityDetector.analyze(fullBitmap)
         if (!qualityResult.isReadable) {
@@ -629,7 +590,6 @@ class ChartCaptureService : Service() {
                     isCleanChart = regionResult.isCleanChart,
                     isAutoTrigger = !isManualTrigger
                 )
-
                 val recommendedExp = decision.expiry
                 lastKnownExpiry = recommendedExp
                 val nowDoneElapsed = SystemClock.elapsedRealtime()
@@ -786,11 +746,7 @@ class ChartCaptureService : Service() {
         FloatingAnalyzerOverlay.setTradeClearedAction(null)
         FloatingAnalyzerOverlay.hide()
 
-        synchronized(cachedFrameLock) {
-            lastCleanFrameCopy?.takeIf { !it.isRecycled }?.recycle()
-            lastCleanFrameCopy = null
-        }
-
+        pendingJournalCallback = null
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         imageReader?.close()
