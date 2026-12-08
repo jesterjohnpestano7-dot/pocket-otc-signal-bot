@@ -2,8 +2,10 @@ package com.otcanalyzer.pro
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,6 +14,9 @@ import java.util.concurrent.Executors
 object AnalysisLogger {
 
     private const val FILE_NAME = "analysis_history.jsonl"
+    private const val JOURNAL_FILE_NAME = "trade_journal.jsonl"
+    private const val JOURNAL_DIR_NAME = "trade_journal_snaps"
+    private const val MAX_JOURNAL_PER_ORIENTATION = 50
 
     data class AnalysisEntry(
         val timeframe: String = "Unknown",
@@ -27,6 +32,7 @@ object AnalysisLogger {
         val asset: String = "Unknown",
         val direction: String = "NO_TRADE",
         val score: Int = 0,
+        val payoutPercent: Int? = null,
         val reasons: List<String> = emptyList(),
         val outcome: String = "PENDING",
         val orientation: String = "UNKNOWN"
@@ -38,17 +44,55 @@ object AnalysisLogger {
         val wins: Int,
         val losses: Int,
         val winRatePercent: Double,
+        val journalCountPortrait: Int,
+        val journalCountLandscape: Int,
         val formattedSummary: String
+    )
+
+    data class TradeJournalRecord(
+        val tradeId: Long,
+        val orientation: String,
+        val asset: String,
+        val timeframe: String,
+        val expiry: String,
+        val direction: String,
+        val score: Int,
+        val reasons: String,
+        val scaleSummary: String,
+        val signalTimestamp: Long,
+        val entryTimestamp: Long,
+        val resultTimestamp: Long,
+        val outcome: String,
+        val signalImagePath: String,
+        val entryImagePath: String,
+        val resultImagePath: String
     )
 
     private val executor = Executors.newSingleThreadExecutor()
 
-    private fun detectOrientationLabel(context: Context): String {
+    @Volatile
+    private var activeJournalTradeId: Long = 0L
+
+    fun detectOrientationLabel(context: Context): String {
         val orientation = context.resources.configuration.orientation
         return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
             "LANDSCAPE"
         } else {
             "PORTRAIT"
+        }
+    }
+
+    private fun saveFullResJpeg(context: Context, bitmap: Bitmap, fileName: String): String {
+        return try {
+            val dir = File(context.applicationContext.filesDir, JOURNAL_DIR_NAME)
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, fileName)
+            FileOutputStream(outFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            }
+            outFile.absolutePath
+        } catch (_: Exception) {
+            ""
         }
     }
 
@@ -73,6 +117,7 @@ object AnalysisLogger {
                     put("expiry", entry.expiry)
                     put("direction", entry.direction)
                     put("score", entry.score)
+                    if (entry.payoutPercent != null) put("payoutPercent", entry.payoutPercent)
                     put("outcome", entry.outcome)
                     put("orientation", resolvedOrientation)
                     put("reasons", entry.reasons.joinToString(" | "))
@@ -99,7 +144,8 @@ object AnalysisLogger {
         decision: SignalDecision,
         processingMs: Long,
         scaleSummary: String = "Calibrated",
-        candleSummary: String = ""
+        candleSummary: String = "",
+        payoutPercent: Int? = null
     ) {
         log(
             context = context,
@@ -109,6 +155,7 @@ object AnalysisLogger {
                 expiry = decision.expiry,
                 direction = decision.direction.name,
                 score = decision.score,
+                payoutPercent = payoutPercent,
                 reasons = decision.reasons,
                 scale = scaleSummary,
                 candleSummary = candleSummary,
@@ -119,6 +166,219 @@ object AnalysisLogger {
             )
         )
     }
+
+    fun startTradeJournalSignal(
+        context: Context,
+        cleanBitmap: Bitmap,
+        decision: SignalDecision,
+        scaleSummary: String
+    ) {
+        if (!decision.isActionable) return
+        val appContext = context.applicationContext
+        val orientation = detectOrientationLabel(appContext)
+        val tradeId = System.currentTimeMillis()
+        activeJournalTradeId = tradeId
+        val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+
+        executor.execute {
+            try {
+                val sigPath = saveFullResJpeg(appContext, bmpCopy, "trade_${tradeId}_1_signal.jpg")
+                val obj = JSONObject().apply {
+                    put("tradeId", tradeId)
+                    put("orientation", orientation)
+                    put("asset", decision.asset)
+                    put("timeframe", decision.timeframe)
+                    put("expiry", decision.expiry)
+                    put("direction", decision.direction.name)
+                    put("score", decision.score)
+                    put("reasons", decision.reasons.joinToString(" | "))
+                    put("scaleSummary", scaleSummary)
+                    put("signalTimestamp", tradeId)
+                    put("entryTimestamp", 0L)
+                    put("resultTimestamp", 0L)
+                    put("outcome", "SIGNAL_ONLY")
+                    put("signalImagePath", sigPath)
+                    put("entryImagePath", "")
+                    put("resultImagePath", "")
+                }
+                val jFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
+                jFile.appendText(obj.toString() + "\n")
+                pruneJournalByOrientation(appContext)
+            } catch (_: Exception) {
+            } finally {
+                if (!bmpCopy.isRecycled) bmpCopy.recycle()
+            }
+        }
+    }
+
+    fun recordTradeJournalEntry(
+        context: Context,
+        cleanBitmap: Bitmap
+    ) {
+        val targetId = activeJournalTradeId
+        if (targetId <= 0L) return
+        val appContext = context.applicationContext
+        val entryTs = System.currentTimeMillis()
+        val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+
+        executor.execute {
+            try {
+                val entryPath = saveFullResJpeg(appContext, bmpCopy, "trade_${targetId}_2_entry.jpg")
+                updateJournalRecord(appContext, targetId) { obj ->
+                    obj.put("entryTimestamp", entryTs)
+                    obj.put("entryImagePath", entryPath)
+                    obj.put("outcome", "OPEN")
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (!bmpCopy.isRecycled) bmpCopy.recycle()
+            }
+        }
+    }
+
+    fun recordTradeJournalResult(
+        context: Context,
+        cleanBitmap: Bitmap,
+        isWin: Boolean
+    ) {
+        val targetId = activeJournalTradeId
+        if (targetId <= 0L) return
+        val appContext = context.applicationContext
+        val resultTs = System.currentTimeMillis()
+        val outcomeStr = if (isWin) "WIN" else "LOSS"
+        val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+
+        executor.execute {
+            try {
+                val resPath = saveFullResJpeg(appContext, bmpCopy, "trade_${targetId}_3_result.jpg")
+                updateJournalRecord(appContext, targetId) { obj ->
+                    obj.put("resultTimestamp", resultTs)
+                    obj.put("resultImagePath", resPath)
+                    obj.put("outcome", outcomeStr)
+                }
+                pruneJournalByOrientation(appContext)
+            } catch (_: Exception) {
+            } finally {
+                if (!bmpCopy.isRecycled) bmpCopy.recycle()
+            }
+        }
+    }
+
+    private fun updateJournalRecord(
+        appContext: Context,
+        tradeId: Long,
+        mutator: (JSONObject) -> Unit
+    ) {
+        val jFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
+        if (!jFile.exists()) return
+        val lines = jFile.readLines().filter { it.isNotBlank() }.toMutableList()
+        for (i in lines.indices.reversed()) {
+            val obj = JSONObject(lines[i])
+            if (obj.optLong("tradeId", 0L) == tradeId) {
+                mutator(obj)
+                lines[i] = obj.toString()
+                break
+            }
+        }
+        jFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
+    }
+
+    private fun pruneJournalByOrientation(appContext: Context) {
+        val jFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
+        if (!jFile.exists()) return
+        val records = jFile.readLines().filter { it.isNotBlank() }.mapNotNull {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        }
+        val portraitList = records.filter { it.optString("orientation") == "PORTRAIT" }
+        val landscapeList = records.filter { it.optString("orientation") == "LANDSCAPE" }
+
+        val toDelete = mutableListOf<JSONObject>()
+        if (portraitList.size > MAX_JOURNAL_PER_ORIENTATION) {
+            toDelete.addAll(portraitList.take(portraitList.size - MAX_JOURNAL_PER_ORIENTATION))
+        }
+        if (landscapeList.size > MAX_JOURNAL_PER_ORIENTATION) {
+            toDelete.addAll(landscapeList.take(landscapeList.size - MAX_JOURNAL_PER_ORIENTATION))
+        }
+        if (toDelete.isEmpty()) return
+
+        val deleteIds = toDelete.map { it.optLong("tradeId", 0L) }.toSet()
+        for (obj in toDelete) {
+            listOf("signalImagePath", "entryImagePath", "resultImagePath").forEach { key ->
+                val path = obj.optString(key, "")
+                if (path.isNotEmpty()) {
+                    try { File(path).delete() } catch (_: Exception) {}
+                }
+            }
+        }
+        val kept = records.filter { it.optLong("tradeId", 0L) !in deleteIds }
+        jFile.writeText(if (kept.isEmpty()) "" else kept.joinToString("\n") { it.toString() } + "\n")
+    }
+
+    fun readTradeJournal(context: Context): List<TradeJournalRecord> {
+        val jFile = File(context.applicationContext.filesDir, JOURNAL_FILE_NAME)
+        if (!jFile.exists()) return emptyList()
+        return jFile.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
+            try {
+                val o = JSONObject(line)
+                TradeJournalRecord(
+                    tradeId = o.optLong("tradeId", 0L),
+                    orientation = o.optString("orientation", "UNKNOWN"),
+                    asset = o.optString("asset", "UNKNOWN"),
+                    timeframe = o.optString("timeframe", "M1"),
+                    expiry = o.optString("expiry", "1m"),
+                    direction = o.optString("direction", "NO_TRADE"),
+                    score = o.optInt("score", 0),
+                    reasons = o.optString("reasons", ""),
+                    scaleSummary = o.optString("scaleSummary", ""),
+                    signalTimestamp = o.optLong("signalTimestamp", 0L),
+                    entryTimestamp = o.optLong("entryTimestamp", 0L),
+                    resultTimestamp = o.optLong("resultTimestamp", 0L),
+                    outcome = o.optString("outcome", "SIGNAL_ONLY"),
+                    signalImagePath = o.optString("signalImagePath", ""),
+                    entryImagePath = o.optString("entryImagePath", ""),
+                    resultImagePath = o.optString("resultImagePath", "")
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }.reversed()
+    }
+
+    fun resetDemoAudit(context: Context) {
+        val appContext = context.applicationContext
+        executor.execute {
+            try {
+                // Non-destructive reset: clears W/L audit counters while preserving Trade Journal evidence
+                val file = File(appContext.filesDir, FILE_NAME)
+                if (file.exists()) file.writeText("")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun buildExportFile(context: Context): File? {
+        return try {
+            val appContext = context.applicationContext
+            val outFile = File(appContext.cacheDir, "otc_analyzer_audit_export.txt")
+            val summary = getAuditSummary(appContext).formattedSummary
+            val historyFile = File(appContext.filesDir, FILE_NAME)
+            val journalFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
+
+            val sb = StringBuilder()
+            sb.append("=== OTC ANALYZER PRO AUDIT EXPORT ===\n")
+            sb.append(summary).append("\n\n")
+            sb.append("=== TRADE JOURNAL METADATA ===\n")
+            if (journalFile.exists()) sb.append(journalFile.readText()).append("\n")
+            sb.append("=== SCAN & OUTCOME HISTORY ===\n")
+            if (historyFile.exists()) sb.append(historyFile.readText()).append("\n")
+
+            outFile.writeText(sb.toString())
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun recordDemoOutcome(
         context: Context,
         isWin: Boolean,
@@ -176,9 +436,17 @@ object AnalysisLogger {
     }
 
     fun getAuditSummary(context: Context): AuditSummary {
-        val file = File(context.applicationContext.filesDir, FILE_NAME)
-        if (!file.exists()) {
-            return AuditSummary(0, 0, 0, 0, 0.0, "Demo Audit: 0 trades logged yet")
+        val appContext = context.applicationContext
+        val journalRecords = readTradeJournal(appContext)
+        val pCount = journalRecords.count { it.orientation == "PORTRAIT" }
+        val lCount = journalRecords.count { it.orientation == "LANDSCAPE" }
+
+        val file = File(appContext.filesDir, FILE_NAME)
+        if (!file.exists() || file.readText().isBlank()) {
+            return AuditSummary(
+                0, 0, 0, 0, 0.0, pCount, lCount,
+                "Demo Audit: 0 trades logged yet\nJournal: ${pCount}P / ${lCount}L saved"
+            )
         }
 
         return try {
@@ -223,6 +491,7 @@ object AnalysisLogger {
                     }
                 }
             }
+
             val graded = wins + losses
             val winRate = if (graded > 0) (wins * 100.0) / graded else 0.0
 
@@ -251,6 +520,7 @@ object AnalysisLogger {
 
             val sb = StringBuilder()
             sb.append(String.format(Locale.US, "Overall: %dW / %dL (%.1f%% WR) • Signals: %d", wins, losses, winRate, totalSignals))
+            sb.append("\nJournal: ${pCount}P / ${lCount}L full sets")
             if (modeBreakdown.isNotEmpty()) sb.append("\nMode: $modeBreakdown")
             if (expBreakdown.isNotEmpty()) sb.append("\nExpiry: $expBreakdown")
             if (topPairs.isNotEmpty()) sb.append("\nPairs: $topPairs")
@@ -261,10 +531,12 @@ object AnalysisLogger {
                 wins = wins,
                 losses = losses,
                 winRatePercent = winRate,
+                journalCountPortrait = pCount,
+                journalCountLandscape = lCount,
                 formattedSummary = sb.toString()
             )
         } catch (e: Exception) {
-            AuditSummary(0, 0, 0, 0, 0.0, "Audit read error")
+            AuditSummary(0, 0, 0, 0, 0.0, pCount, lCount, "Audit read error")
         }
     }
 
@@ -317,3 +589,4 @@ object AnalysisLogger {
         }
     }
 }
+
