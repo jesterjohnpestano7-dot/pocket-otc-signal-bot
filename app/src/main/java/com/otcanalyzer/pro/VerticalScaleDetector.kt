@@ -1,6 +1,7 @@
 package com.otcanalyzer.pro
 
 import android.graphics.Bitmap
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -11,6 +12,9 @@ object VerticalScaleDetector {
         val slopePricePerPixel: Double,
         val interceptPrice: Double,
         val rSquared: Double,
+        val meanResidualPx: Double,
+        val maxResidualPrice: Double,
+        val labelCount: Int,
         val minPrice: Double,
         val maxPrice: Double,
         val decimals: Int,
@@ -118,21 +122,23 @@ object VerticalScaleDetector {
 
         val ruler = fitLinearRuler(ocrResult.labels)
         if (ruler == null || !ruler.isValid) {
-            val r2Text = ruler?.let { String.format("%.4f", it.rSquared) } ?: "N/A"
+            val r2Text = ruler?.let { String.format(Locale.US, "%.4f", it.rSquared) } ?: "N/A"
+            val errText = ruler?.let { String.format(Locale.US, "%.1fpx", it.meanResidualPx) } ?: "N/A"
             return ScaleResult(
                 isReadable = false,
                 averageVerticalDetail = visualCheck.averageVerticalDetail,
-                message = "Price scale linearity failed (R2=$r2Text < 0.995)",
+                message = "Price scale linearity failed (R2=$r2Text, err=$errText)",
                 ruler = ruler,
                 liveEdge = liveEdge
             )
         }
 
-        val r2Formatted = String.format("%.4f", ruler.rSquared)
+        val r2Formatted = String.format(Locale.US, "%.4f", ruler.rSquared)
+        val errFormatted = String.format(Locale.US, "%.1fpx", ruler.meanResidualPx)
         return ScaleResult(
             isReadable = true,
             averageVerticalDetail = visualCheck.averageVerticalDetail,
-            message = "Scale calibrated (R2=$r2Formatted, ${ruler.decimals}dp)",
+            message = "Scale calibrated (R2=$r2Formatted, err=$errFormatted, ${ruler.labelCount}lbl, ${ruler.decimals}dp)",
             ruler = ruler,
             liveEdge = liveEdge
         )
@@ -208,7 +214,6 @@ object VerticalScaleDetector {
             sXY += dx * dy
             sYY += dy * dy
         }
-
         if (abs(sXX) < 1e-9 || abs(sYY) < 1e-12) return null
 
         val slope = sXY / sXX
@@ -217,13 +222,19 @@ object VerticalScaleDetector {
         val intercept = meanY - slope * meanX
 
         var ssRes = 0.0
+        var sumResPx = 0.0
+        var maxResPrice = 0.0
         for (l in labels) {
             val pred = slope * l.centerY.toDouble() + intercept
-            val err = l.price - pred
-            ssRes += err * err
+            val errPrice = abs(l.price - pred)
+            val errPx = abs(l.centerY.toDouble() - ((l.price - intercept) / slope))
+            ssRes += errPrice * errPrice
+            sumResPx += errPx
+            if (errPrice > maxResPrice) maxResPrice = errPrice
         }
 
         val rSquared = (1.0 - (ssRes / sYY)).coerceIn(0.0, 1.0)
+        val meanResPx = sumResPx / n
         val decimals = labels.maxOfOrNull { label ->
             val clean = label.text.replace(",", ".").trim()
             val dotIdx = clean.indexOf('.')
@@ -234,6 +245,9 @@ object VerticalScaleDetector {
             slopePricePerPixel = slope,
             interceptPrice = intercept,
             rSquared = rSquared,
+            meanResidualPx = meanResPx,
+            maxResidualPrice = maxResPrice,
+            labelCount = n,
             minPrice = labels.last().price,
             maxPrice = labels.first().price,
             decimals = decimals.coerceIn(0, 8),
