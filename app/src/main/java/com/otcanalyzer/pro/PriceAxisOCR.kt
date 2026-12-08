@@ -49,6 +49,7 @@ object PriceAxisOCR {
         val expirySeconds: Int? = null,
         val countdown: String? = null,
         val countdownSeconds: Int? = null,
+        val payoutPercent: Int? = null,
         val priceScale: PriceScale? = null
     )
 
@@ -90,6 +91,7 @@ object PriceAxisOCR {
     )
     private val HMS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b")
     private val MS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2})\\b")
+    private val PAYOUT_REGEX = Regex("\\b(\\d{2,3})\\s*%")
     fun analyze(
         bitmap: Bitmap,
         onComplete: (OCRResult) -> Unit
@@ -149,7 +151,7 @@ object PriceAxisOCR {
         val priceAxisMinX = if (isLandscape) (screenWidth * 0.58).toInt() else (screenWidth * 0.78).toInt()
         val priceAxisMaxX = if (isLandscape) (screenWidth * 0.70).toInt() else screenWidth
         val priceAxisMinY = if (isLandscape) (screenHeight * 0.16).toInt() else (screenHeight * 0.12).toInt()
-        val priceAxisMaxY = if (isLandscape) (screenHeight * 0.88).toInt() else (screenHeight * 0.67).toInt()
+        val priceAxisMaxY = if (isLandscape) (screenHeight * 0.88).toInt() else (screenHeight * 0.66).toInt()
 
         val topBarMaxY = if (isLandscape) (screenHeight * 0.36).toInt() else (screenHeight * 0.22).toInt()
         val topLeftMaxX = if (isLandscape) (screenWidth * 0.45).toInt() else (screenWidth * 0.65).toInt()
@@ -193,12 +195,15 @@ object PriceAxisOCR {
                     tradePanelCandidates.add(bounds to text)
                 }
 
-                val inChartArea = if (isLandscape) {
-                    cy > (screenHeight * 0.12).toInt() && cx < (screenWidth * 0.68).toInt()
+                // Strictly isolate live price badge timer zone (excludes bottom timeline HH:MM labels)
+                val inLivePriceBadgeZone = if (isLandscape) {
+                    cx in (screenWidth * 0.38).toInt()..(screenWidth * 0.68).toInt() &&
+                        cy in (screenHeight * 0.22).toInt()..(screenHeight * 0.84).toInt()
                 } else {
-                    cy in (screenHeight * 0.12).toInt()..(screenHeight * 0.68).toInt()
+                    cx in (screenWidth * 0.52).toInt()..(screenWidth * 0.86).toInt() &&
+                        cy in (screenHeight * 0.18).toInt()..(screenHeight * 0.62).toInt()
                 }
-                if (inChartArea) {
+                if (inLivePriceBadgeZone) {
                     chartTimerCandidates.add(bounds to text)
                 }
             }
@@ -211,12 +216,11 @@ object PriceAxisOCR {
         val (asset, isOtc) = extractAssetAndOtc(topLeftCandidates)
         val (timeframe, timeframeSec) = extractTimeframe(topBarCandidates, chartTimerCandidates)
         val (expiry, expirySec) = extractExpiry(tradePanelCandidates, topBarCandidates)
+        val payoutPct = extractPayoutPercent(tradePanelCandidates)
         val (countdown, countdownSec) = extractCountdown(
             chartTimerCandidates = chartTimerCandidates,
-            tradePanelCandidates = tradePanelCandidates,
             detectedExpiry = expiry,
-            timeframeSeconds = timeframeSec,
-            screenWidth = screenWidth
+            timeframeSeconds = timeframeSec
         )
 
         val metadata = ChartMetadata(
@@ -228,6 +232,7 @@ object PriceAxisOCR {
             expirySeconds = expirySec,
             countdown = countdown,
             countdownSeconds = countdownSec,
+            payoutPercent = payoutPct,
             priceScale = priceScale
         )
 
@@ -235,6 +240,7 @@ object PriceAxisOCR {
         if (asset != null) summaryParts.add(if (isOtc) "$asset OTC" else asset)
         if (timeframe != null) summaryParts.add(timeframe)
         if (countdown != null) summaryParts.add("CD:$countdown")
+        if (payoutPct != null) summaryParts.add("${payoutPct}%")
         summaryParts.add("Prices:${validatedLabels.size}")
 
         val message = if (validatedLabels.isNotEmpty() || asset != null || countdown != null) {
@@ -244,6 +250,15 @@ object PriceAxisOCR {
         }
 
         return OCRResult(labels = validatedLabels, message = message, metadata = metadata)
+    }
+
+    private fun extractPayoutPercent(tradePanelCandidates: List<Pair<Rect, String>>): Int? {
+        for ((_, raw) in tradePanelCandidates) {
+            val match = PAYOUT_REGEX.find(raw) ?: continue
+            val pct = match.groupValues[1].toIntOrNull() ?: continue
+            if (pct in 20..120) return pct
+        }
+        return null
     }
 
     private fun parsePriceLine(rawText: String, bounds: Rect): PriceLabel? {
@@ -539,40 +554,19 @@ object PriceAxisOCR {
 
     private fun extractCountdown(
         chartTimerCandidates: List<Pair<Rect, String>>,
-        tradePanelCandidates: List<Pair<Rect, String>>,
         detectedExpiry: String?,
-        timeframeSeconds: Int?,
-        screenWidth: Int
+        timeframeSeconds: Int?
     ): Pair<String?, Int?> {
         val maxAllowedSec = (timeframeSeconds ?: 3600).coerceAtLeast(3)
-
         val sortedChart = chartTimerCandidates.sortedByDescending { it.first.centerX() }
 
-        for ((bounds, raw) in sortedChart) {
+        for ((_, raw) in sortedChart) {
             if (raw.contains("UTC", ignoreCase = true)) continue
-            if (bounds.centerX() < (screenWidth * 0.25).toInt()) continue
 
             val norm = normalizeTimerDigits(raw)
             MS_TIMER_REGEX.find(norm)?.let { match ->
                 val value = match.value
                 if (value == detectedExpiry) return@let
-                val m = match.groupValues[1].toIntOrNull() ?: 0
-                val s = match.groupValues[2].toIntOrNull() ?: 0
-                if (m < 60 && s < 60) {
-                    val totalSec = m * 60 + s
-                    if (totalSec in 1..maxAllowedSec) return value to totalSec
-                }
-            }
-        }
-
-        for ((_, raw) in tradePanelCandidates) {
-            if (raw.contains("UTC", ignoreCase = true)) continue
-            val norm = normalizeTimerDigits(raw)
-            MS_TIMER_REGEX.find(norm)?.let { match ->
-                val value = match.value
-                if (value == detectedExpiry || (detectedExpiry != null && detectedExpiry.endsWith(value))) {
-                    return@let
-                }
                 val m = match.groupValues[1].toIntOrNull() ?: 0
                 val s = match.groupValues[2].toIntOrNull() ?: 0
                 if (m < 60 && s < 60) {
