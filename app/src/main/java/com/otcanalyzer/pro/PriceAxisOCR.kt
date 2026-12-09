@@ -50,6 +50,7 @@ object PriceAxisOCR {
         val countdown: String? = null,
         val countdownSeconds: Int? = null,
         val payoutPercent: Int? = null,
+        val tradeAmount: Double? = null,
         val priceScale: PriceScale? = null
     )
 
@@ -92,6 +93,7 @@ object PriceAxisOCR {
     private val HMS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b")
     private val MS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2})\\b")
     private val PAYOUT_REGEX = Regex("\\b(\\d{2,3})\\s*%")
+    private val AMOUNT_REGEX = Regex("^\\$?\\s*(\\d{1,6}(?:\\.\\d{1,2})?)\\s*$")
     fun analyze(
         bitmap: Bitmap,
         onComplete: (OCRResult) -> Unit
@@ -195,7 +197,6 @@ object PriceAxisOCR {
                     tradePanelCandidates.add(bounds to text)
                 }
 
-                // Strictly isolate live price badge timer zone (excludes bottom timeline HH:MM labels)
                 val inLivePriceBadgeZone = if (isLandscape) {
                     cx in (screenWidth * 0.38).toInt()..(screenWidth * 0.68).toInt() &&
                         cy in (screenHeight * 0.22).toInt()..(screenHeight * 0.84).toInt()
@@ -217,6 +218,7 @@ object PriceAxisOCR {
         val (timeframe, timeframeSec) = extractTimeframe(topBarCandidates, chartTimerCandidates)
         val (expiry, expirySec) = extractExpiry(tradePanelCandidates, topBarCandidates)
         val payoutPct = extractPayoutPercent(tradePanelCandidates)
+        val amountVal = extractTradeAmount(tradePanelCandidates)
         val (countdown, countdownSec) = extractCountdown(
             chartTimerCandidates = chartTimerCandidates,
             detectedExpiry = expiry,
@@ -233,6 +235,7 @@ object PriceAxisOCR {
             countdown = countdown,
             countdownSeconds = countdownSec,
             payoutPercent = payoutPct,
+            tradeAmount = amountVal,
             priceScale = priceScale
         )
 
@@ -241,6 +244,7 @@ object PriceAxisOCR {
         if (timeframe != null) summaryParts.add(timeframe)
         if (countdown != null) summaryParts.add("CD:$countdown")
         if (payoutPct != null) summaryParts.add("${payoutPct}%")
+        if (amountVal != null) summaryParts.add("$${amountVal.toInt()}")
         summaryParts.add("Prices:${validatedLabels.size}")
 
         val message = if (validatedLabels.isNotEmpty() || asset != null || countdown != null) {
@@ -261,6 +265,18 @@ object PriceAxisOCR {
         return null
     }
 
+    private fun extractTradeAmount(tradePanelCandidates: List<Pair<Rect, String>>): Double? {
+        val sorted = tradePanelCandidates.sortedWith(compareBy({ it.first.top }, { it.first.left }))
+        for ((_, raw) in sorted) {
+            if (raw.contains(":") || raw.contains("%")) continue
+            val cleaned = raw.trim().replace(",", "")
+            val match = AMOUNT_REGEX.matchEntire(cleaned) ?: continue
+            val value = match.groupValues[1].toDoubleOrNull() ?: continue
+            if (value in 1.0..50000.0) return value
+        }
+        return null
+    }
+
     private fun parsePriceLine(rawText: String, bounds: Rect): PriceLabel? {
         if (rawText.contains("%") || rawText.contains("$") || rawText.contains(":")) return null
 
@@ -276,10 +292,11 @@ object PriceAxisOCR {
             .replace("s", "5")
             .replace("B", "8")
 
-        val match = Regex("^(\\d{1,7}\\.\\d{1,8})$").matchEntire(normalized)
+        val match = Regex("^(\\d{1,7}(?:\\.\\d{1,8})?)$").matchEntire(normalized)
             ?: return null
 
         val price = match.value.toDoubleOrNull() ?: return null
+        if (price < 2.0 && !normalized.contains(".")) return null
         if (price <= 0.0) return null
 
         return PriceLabel(
@@ -294,7 +311,6 @@ object PriceAxisOCR {
         val dotIdx = priceText.indexOf('.')
         return if (dotIdx >= 0) priceText.length - dotIdx - 1 else 0
     }
-
     private fun filterConsistentPriceLabels(
         sortedByY: List<PriceLabel>,
         screenHeight: Int
@@ -354,6 +370,7 @@ object PriceAxisOCR {
 
         return monotonic
     }
+
     private fun computePriceScale(labels: List<PriceLabel>): PriceScale? {
         if (labels.size < 2) return null
 
@@ -401,7 +418,6 @@ object PriceAxisOCR {
             pixelsPerPriceUnit = pixelsPerUnit
         )
     }
-
     private fun normalizeCurrencyCode(rawCode: String): String? {
         if (rawCode in KNOWN_CURRENCY_CODES) return rawCode
         if (rawCode.length == 4) {
