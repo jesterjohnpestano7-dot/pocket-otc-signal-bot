@@ -364,9 +364,9 @@ object FloatingAnalyzerOverlay {
             val x = (screenW - panelWidth - 6.dp(context)).coerceAtLeast(4.dp(context))
             val y = (screenH - estPanelHeight - 8.dp(context)).coerceAtLeast(4.dp(context))
             x to y
-        } else {
+                } else {
             val x = (screenW - panelWidth - 6.dp(context)).coerceAtLeast(4.dp(context))
-            val y = (screenH - estPanelHeight - 54.dp(context)).coerceAtLeast(24.dp(context))
+            val y = (screenH - estPanelHeight - 10.dp(context)).coerceAtLeast(24.dp(context))
             x to y
         }
     }
