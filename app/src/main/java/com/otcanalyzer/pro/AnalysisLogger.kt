@@ -631,8 +631,10 @@ object AnalysisLogger {
             var wins = 0
             var losses = 0
             var refunds = 0
-            var ghostCount = 0
             var netPnl = 0.0
+
+            var userW = 0; var userL = 0; var userR = 0; var userPnl = 0.0
+            var ghostW = 0; var ghostL = 0; var ghostR = 0; var ghostPnl = 0.0
 
             val marketStats = linkedMapOf<String, DoubleArray>()
             val modeStats = linkedMapOf<String, IntArray>()
@@ -646,11 +648,19 @@ object AnalysisLogger {
                     val isWin = outcomeStr == "WIN"
                     val isLoss = outcomeStr == "LOSS"
                     val isRefund = outcomeStr == "REFUND"
-                    if (isWin) wins++ else if (isLoss) losses++ else if (isRefund) refunds++
-                    if (obj.optBoolean("isGhost", false)) ghostCount++
-
+                    val isGhost = obj.optBoolean("isGhost", false)
                     val delta = obj.optDouble("pnlDelta", 0.0)
+
+                    if (isWin) wins++ else if (isLoss) losses++ else if (isRefund) refunds++
                     netPnl += delta
+
+                    if (isGhost) {
+                        if (isWin) ghostW++ else if (isLoss) ghostL++ else if (isRefund) ghostR++
+                        ghostPnl += delta
+                    } else {
+                        if (isWin) userW++ else if (isLoss) userL++ else if (isRefund) userR++
+                        userPnl += delta
+                    }
 
                     if (isWin || isLoss || isRefund) {
                         val asset = obj.optString("asset", "Unknown")
@@ -674,7 +684,10 @@ object AnalysisLogger {
 
             val decisive = wins + losses
             val winRate = if (decisive > 0) (wins * 100.0) / decisive else 0.0
-            val sign = if (netPnl >= 0) "+" else "-"
+            val uWr = if (userW + userL > 0) (userW * 100.0) / (userW + userL) else 0.0
+            val gWr = if (ghostW + ghostL > 0) (ghostW * 100.0) / (ghostW + ghostL) else 0.0
+            val uSign = if (userPnl >= 0) "+" else "-"
+            val gSign = if (ghostPnl >= 0) "+" else "-"
 
             val marketBreakdown = marketStats.entries.joinToString("\n") { (mkt, arr) ->
                 val w = arr[0].toInt()
@@ -697,8 +710,9 @@ object AnalysisLogger {
             sb.append(
                 String.format(
                     Locale.US,
-                    "Overall: %dW / %dL / %dR (%.1f%% WR) • Net: %s$%.2f (Ghost: %d)",
-                    wins, losses, refunds, winRate, sign, kotlin.math.abs(netPnl), ghostCount
+                    "User: %dW/%dL/%dR (%.1f%% WR) • %s$%.2f\nGhost: %dW/%dL/%dR (%.1f%% WR) • %s$%.2f",
+                    userW, userL, userR, uWr, uSign, kotlin.math.abs(userPnl),
+                    ghostW, ghostL, ghostR, gWr, gSign, kotlin.math.abs(ghostPnl)
                 )
             )
             if (marketBreakdown.isNotEmpty()) sb.append("\n$marketBreakdown")
