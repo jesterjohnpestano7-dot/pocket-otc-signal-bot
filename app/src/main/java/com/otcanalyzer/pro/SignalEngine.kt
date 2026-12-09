@@ -148,17 +148,30 @@ object SignalEngine {
 
         if (candidateDir == TradeDirection.BUY) {
             if (!curr.isBullish) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: latest candle is red [$calTag]", snap)
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: latest candle is red [$calTag]", snap, topScore, candidateReasons)
             }
             if (curr.close < snap.ema20) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: close below EMA 20 [$calTag]", snap)
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: close below EMA 20 [$calTag]", snap, topScore, candidateReasons)
             }
         } else {
             if (curr.isBullish) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: latest candle is green [$calTag]", snap)
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: latest candle is green [$calTag]", snap, topScore, candidateReasons)
             }
             if (curr.close > snap.ema20) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: close above EMA 20 [$calTag]", snap)
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: close above EMA 20 [$calTag]", snap, topScore, candidateReasons)
+            }
+        }
+
+        val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
+        if (candidateDir == TradeDirection.BUY) {
+            val sup = snap.nearestSupport
+            if (sup != null && sup.touchCount >= 4 && abs(curr.low - sup.price) <= srZone) {
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Support tested ${sup.touchCount}x", snap, topScore, candidateReasons)
+            }
+        } else {
+            val res = snap.nearestResistance
+            if (res != null && res.touchCount >= 4 && abs(curr.high - res.price) <= srZone) {
+                return blocked(assetLabel, tfLabel, recommendedExpiry, "Resistance tested ${res.touchCount}x", snap, topScore, candidateReasons)
             }
         }
 
@@ -532,18 +545,25 @@ object SignalEngine {
         timeframe: String,
         expiry: String,
         reason: String,
-        snap: IndicatorSnapshot? = null
+        snap: IndicatorSnapshot? = null,
+        candidateScore: Int = 0,
+        candidateReasons: List<String> = emptyList()
     ): SignalDecision {
+        val fullReasons = if (candidateScore > 0) {
+            listOf("$reason (${candidateScore}pts)") + candidateReasons
+        } else {
+            listOf(reason)
+        }
         return SignalDecision(
             direction = TradeDirection.NO_TRADE,
-            score = 0,
-            confidencePercent = 0,
+            score = candidateScore,
+            confidencePercent = candidateScore.coerceIn(0, 99),
             asset = asset,
             timeframe = timeframe,
             expiry = expiry,
             gatekeeperPassed = false,
             blockedReason = reason,
-            reasons = listOf(reason),
+            reasons = fullReasons,
             indicators = snap
         )
     }
