@@ -26,6 +26,8 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 
 class ChartCaptureService : Service() {
@@ -53,6 +55,23 @@ class ChartCaptureService : Service() {
 
     @Volatile
     private var pendingJournalCallback: ((Bitmap) -> Unit)? = null
+
+    @Volatile
+    private var activeGhostTrade: GhostTradeSession? = null
+
+    private data class GhostTradeSession(
+        val tradeId: Long,
+        val pair: String,
+        val timeframe: String,
+        val expiryLabel: String,
+        val expiryModeCode: String,
+        val direction: TradeDirection,
+        val score: Int,
+        val amount: Double,
+        val payoutPercent: Int,
+        var entryPrice: Double = 0.0,
+        var entryCaptured: Boolean = false
+    )
 
     private var autoCooldownMs = 45_000L
     private var lastGear1WatchdogElapsedMs = 0L
@@ -161,7 +180,14 @@ class ChartCaptureService : Service() {
                 updateNotification("Expiry mode: [${mode.code}] ${mode.label}")
             }
 
+            FloatingAnalyzerOverlay.setGhostModeChangedAction { enabled ->
+                if (!enabled) activeGhostTrade = null
+                updateNotification(if (enabled) "Ghost Trade Mode: ON" else "Ghost Trade Mode: OFF")
+            }
+
             FloatingAnalyzerOverlay.setEntryConfirmedAction { expiryDurationMs ->
+                // Manual user entry takes precedence over background Ghost Trade
+                activeGhostTrade = null
                 tradeLockedUntilElapsedMs = SystemClock.elapsedRealtime() + expiryDurationMs
                 updateNotification("Trade active • AUTO paused until expiry")
                 captureSilentJournalFrame { cleanBmp ->
@@ -175,6 +201,7 @@ class ChartCaptureService : Service() {
             }
 
             FloatingAnalyzerOverlay.setTradeOutcomeAction { outcome ->
+                activeGhostTrade = null
                 val pnlDelta = AnalysisLogger.computePnlDelta(outcome, lastKnownAmount, lastKnownPayout)
                 AnalysisLogger.recordDemoOutcome(
                     context = this,
@@ -182,7 +209,8 @@ class ChartCaptureService : Service() {
                     assetOverride = lastKnownPair,
                     timeframeOverride = lastKnownTimeframe,
                     amountOverride = lastKnownAmount,
-                    payoutOverride = lastKnownPayout
+                    payoutOverride = lastKnownPayout,
+                    isGhost = false
                 )
                 captureSilentJournalFrame { cleanBmp ->
                     AnalysisLogger.recordTradeJournalResult(this, cleanBmp, outcome, pnlDelta)
@@ -239,6 +267,170 @@ class ChartCaptureService : Service() {
         }, 650L)
     }
 
+    private fun parseExpiryToMillis(exp: String): Long {
+        val clean = exp.trim().lowercase(Locale.US)
+        return when {
+            clean.endsWith("s") -> (clean.dropLast(1).toLongOrNull() ?: 60L) * 1000L
+            clean.endsWith("m") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 60_000L
+            clean.endsWith("h") -> (clean.dropLast(1).toLongOrNull() ?: 1L) * 3_600_000L
+            else -> 60_000L
+        }.coerceIn(5_000L, 14_400_000L)
+    }
+
+    private fun extractLiveSpotPrice(bitmap: Bitmap, ocrResult: PriceAxisOCR.OCRResult): Double? {
+        val scaleResult = VerticalScaleDetector.calibrate(bitmap, ocrResult)
+        val ruler = scaleResult.ruler
+        val regionResult = ChartRegionDetector.analyze(bitmap, ocrResult.labels)
+        val candleResult = CandleColorDetector.reconstructCandles(bitmap, regionResult, ruler)
+        val lastBar = candleResult.candles.lastOrNull()
+        if (lastBar != null && lastBar.close > 0.0) return lastBar.close
+        return scaleResult.liveEdge?.livePrice
+    }
+
+    private fun scheduleGhostTrade(session: GhostTradeSession, delaySeconds: Int) {
+        activeGhostTrade = session
+        val entryDelayMs = (delaySeconds.coerceIn(0, 15) * 1000L).coerceAtLeast(1000L)
+        val expiryDurationMs = parseExpiryToMillis(session.expiryLabel)
+
+        captureHandler?.postDelayed({
+            val current = activeGhostTrade ?: return@postDelayed
+            if (current.tradeId != session.tradeId) return@postDelayed
+
+            captureSilentJournalFrame { entryBmp ->
+                val bmpCopy = entryBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return@captureSilentJournalFrame
+                PriceAxisOCR.analyze(bmpCopy) { ocrRes ->
+                    try {
+                        val stillActive = activeGhostTrade
+                        if (stillActive == null || stillActive.tradeId != session.tradeId) return@analyze
+
+                        val detectedPair = ocrRes.metadata.asset?.let {
+                            if (ocrRes.metadata.isOtc) "$it OTC" else it
+                        }
+                        if (detectedPair != null && !detectedPair.equals(session.pair, ignoreCase = true)) {
+                            activeGhostTrade = null
+                            FloatingAnalyzerOverlay.showGhostStatus(
+                                bannerText = "GHOST CANCELLED (PAIR CHANGED)",
+                                bgColor = Color.rgb(100, 116, 139),
+                                historyLine = "👻 CANCELLED — Pair switched to $detectedPair"
+                            )
+                            return@analyze
+                        }
+
+                        val spotEntry = extractLiveSpotPrice(bmpCopy, ocrRes) ?: 0.0
+                        if (spotEntry <= 0.0) {
+                            activeGhostTrade = null
+                            FloatingAnalyzerOverlay.showGhostStatus(
+                                bannerText = "GHOST SKIPPED (PRICE UNREADABLE)",
+                                bgColor = Color.rgb(100, 116, 139),
+                                historyLine = "👻 SKIPPED — Entry price unreadable"
+                            )
+                            return@analyze
+                        }
+
+                        stillActive.entryPrice = spotEntry
+                        stillActive.entryCaptured = true
+                        AnalysisLogger.recordTradeJournalEntry(
+                            context = this,
+                            cleanBitmap = bmpCopy,
+                            tradeIdOverride = session.tradeId,
+                            entryPrice = spotEntry
+                        )
+                        FloatingAnalyzerOverlay.showGhostStatus(
+                            bannerText = "👻 GHOST IN @ ${String.format(Locale.US, "%.5f", spotEntry)} (${session.expiryLabel})",
+                            bgColor = Color.rgb(109, 40, 217),
+                            historyLine = "👻 ENTRY (${session.pair}) @ ${String.format(Locale.US, "%.5f", spotEntry)} (+${delaySeconds}s)"
+                        )
+
+                        // Schedule exact expiry result snapshot & automatic grading
+                        captureHandler?.postDelayed({
+                            completeGhostTrade(session)
+                        }, expiryDurationMs)
+                    } finally {
+                        if (!bmpCopy.isRecycled) bmpCopy.recycle()
+                    }
+                }
+            }
+        }, entryDelayMs)
+    }
+
+    private fun completeGhostTrade(session: GhostTradeSession) {
+        val current = activeGhostTrade ?: return
+        if (current.tradeId != session.tradeId || !current.entryCaptured) return
+
+        captureSilentJournalFrame { resultBmp ->
+            val bmpCopy = resultBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return@captureSilentJournalFrame
+            PriceAxisOCR.analyze(bmpCopy) { ocrRes ->
+                try {
+                    val stillActive = activeGhostTrade
+                    if (stillActive == null || stillActive.tradeId != session.tradeId) return@analyze
+                    activeGhostTrade = null
+
+                    val detectedPair = ocrRes.metadata.asset?.let {
+                        if (ocrRes.metadata.isOtc) "$it OTC" else it
+                    }
+                    if (detectedPair != null && !detectedPair.equals(session.pair, ignoreCase = true)) {
+                        FloatingAnalyzerOverlay.showGhostStatus(
+                            bannerText = "GHOST CANCELLED (PAIR CHANGED)",
+                            bgColor = Color.rgb(100, 116, 139),
+                            historyLine = "👻 EXIT SKIPPED — Switched to $detectedPair"
+                        )
+                        return@analyze
+                    }
+
+                    val spotExit = extractLiveSpotPrice(bmpCopy, ocrRes) ?: 0.0
+                    if (spotExit <= 0.0) {
+                        FloatingAnalyzerOverlay.showGhostStatus(
+                            bannerText = "GHOST EXIT UNREADABLE",
+                            bgColor = Color.rgb(100, 116, 139),
+                            historyLine = "👻 EXIT SKIPPED — Closing price unreadable"
+                        )
+                        return@analyze
+                    }
+
+                    val diff = spotExit - current.entryPrice
+                    val tieTolerance = current.entryPrice * 0.000005
+                    val outcome = when {
+                        abs(diff) <= tieTolerance -> AnalysisLogger.TradeOutcome.REFUND
+                        current.direction == TradeDirection.BUY && diff > 0.0 -> AnalysisLogger.TradeOutcome.WIN
+                        current.direction == TradeDirection.SELL && diff < 0.0 -> AnalysisLogger.TradeOutcome.WIN
+                        else -> AnalysisLogger.TradeOutcome.LOSS
+                    }
+
+                    val pnlDelta = AnalysisLogger.computePnlDelta(outcome, current.amount, current.payoutPercent)
+                    AnalysisLogger.recordDemoOutcome(
+                        context = this,
+                        outcome = outcome,
+                        assetOverride = current.pair,
+                        timeframeOverride = current.timeframe,
+                        amountOverride = current.amount,
+                        payoutOverride = current.payoutPercent,
+                        isGhost = true
+                    )
+                    AnalysisLogger.recordTradeJournalResult(
+                        context = this,
+                        cleanBitmap = bmpCopy,
+                        outcome = outcome,
+                        pnlDelta = pnlDelta,
+                        tradeIdOverride = current.tradeId,
+                        exitPrice = spotExit
+                    )
+
+                    val bannerColor = when (outcome) {
+                        AnalysisLogger.TradeOutcome.WIN -> Color.rgb(22, 163, 74)
+                        AnalysisLogger.TradeOutcome.REFUND -> Color.rgb(180, 83, 9)
+                        AnalysisLogger.TradeOutcome.LOSS -> Color.rgb(220, 38, 38)
+                    }
+                    FloatingAnalyzerOverlay.showGhostStatus(
+                        bannerText = "👻 GHOST ${outcome.code} (${String.format(Locale.US, "%.5f", spotExit)})",
+                        bgColor = bannerColor,
+                        historyLine = "👻 ${outcome.code} (${current.pair}) ${String.format(Locale.US, "%.5f", current.entryPrice)} → ${String.format(Locale.US, "%.5f", spotExit)}"
+                    )
+                } finally {
+                    if (!bmpCopy.isRecycled) bmpCopy.recycle()
+                }
+            }
+        }
+    }
     private fun queryDisplayMetrics(): Triple<Int, Int, Int> {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -292,6 +484,7 @@ class ChartCaptureService : Service() {
             captureHandler
         )
     }
+
     private fun checkAndHandleRotation() {
         val (width, height, density) = queryDisplayMetrics()
         if (width <= 0 || height <= 0) return
@@ -338,7 +531,6 @@ class ChartCaptureService : Service() {
             updateNotification("Rotation resize error: ${e.message}")
         }
     }
-
     private fun processLatestImage(reader: ImageReader) {
         var image: Image? = null
         var fullBitmap: Bitmap? = null
@@ -346,7 +538,7 @@ class ChartCaptureService : Service() {
         try {
             image = reader.acquireLatestImage() ?: return
 
-            // Fulfill pending Trade Journal live snapshot immediately on fresh compositor frame
+            // Fulfill pending Trade Journal / Ghost Trade live snapshot immediately on fresh compositor frame
             val journalCb = pendingJournalCallback
             if (journalCb != null) {
                 pendingJournalCallback = null
@@ -381,6 +573,7 @@ class ChartCaptureService : Service() {
             if (!isManual) {
                 if (!isAuto) return
                 if (tradeLockedUntilElapsedMs > nowElapsed) return
+                if (activeGhostTrade != null) return
                 if (lastActionableSignalElapsedMs > 0L && (nowElapsed - lastActionableSignalElapsedMs) < autoCooldownMs) return
 
                 val adaptiveInterval = when {
@@ -414,6 +607,7 @@ class ChartCaptureService : Service() {
             image?.close()
         }
     }
+
     private fun captureCleanGear2Frame(
         fallbackBitmap: Bitmap,
         isManualTrigger: Boolean
@@ -477,12 +671,10 @@ class ChartCaptureService : Service() {
                 return@analyze
             }
 
-            // Monotonic 75% per-candle lockout floor (45s on M1) across ALL AUTO scans
             val minCandleLockoutMs = (tfSec * 750L).coerceAtLeast(3000L)
             val inPerCandleLockout = lastAutoGear2SuccessElapsedMs > 0L &&
                 (nowElapsed - lastAutoGear2SuccessElapsedMs) < minCandleLockoutMs
 
-            // Precision closing-candle trigger: <= 1s (00:01 or 00:00) so candle body/wick is 99-100% locked
             val triggerThreshold = 1
             val alreadyTriggeredThisCandle = (candleEpochId == lastTriggeredEpochId)
 
@@ -505,6 +697,7 @@ class ChartCaptureService : Service() {
             }
         }
     }
+
     private fun runGear2FullAnalysis(
         fullBitmap: Bitmap,
         isManualTrigger: Boolean
@@ -575,6 +768,8 @@ class ChartCaptureService : Service() {
                 val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
                 val highConfOnly = prefs.getBoolean("high_confidence_only", false)
                 val activeExpiryMode = FloatingAnalyzerOverlay.getActiveExpiryMode()
+                val isGhostActive = FloatingAnalyzerOverlay.isGhostModeEnabled()
+                val ghostDynamicDelaySec = prefs.getInt("ghost_dynamic_delay_sec", 0)
                 val fallbackAmount = prefs.getFloat("default_trade_amount", 100f).toDouble().coerceAtLeast(1.0)
 
                 val resolvedAmount = meta.tradeAmount ?: fallbackAmount
@@ -632,15 +827,17 @@ class ChartCaptureService : Service() {
                     lastActionableSignalElapsedMs = nowDoneElapsed
                 }
 
+                var createdTradeId = 0L
                 if (decision.isActionable) {
-                    AnalysisLogger.startTradeJournalSignal(
+                    createdTradeId = AnalysisLogger.startTradeJournalSignal(
                         context = this,
                         cleanBitmap = fullBitmap,
                         decision = decision,
                         scaleSummary = scaleResult.message,
                         payoutPercent = resolvedPayout,
                         tradeAmount = resolvedAmount,
-                        expiryModeCode = activeExpiryMode.code
+                        expiryModeCode = activeExpiryMode.code,
+                        isGhost = isGhostActive
                     )
                 }
 
@@ -654,6 +851,24 @@ class ChartCaptureService : Service() {
                     reasons = decision.reasons
                 )
 
+                if (decision.isActionable && isGhostActive && createdTradeId > 0L) {
+                    val effectiveDelaySec = if (activeExpiryMode == ExpiryMode.DYNAMIC) ghostDynamicDelaySec else 0
+                    scheduleGhostTrade(
+                        session = GhostTradeSession(
+                            tradeId = createdTradeId,
+                            pair = liveDetectedPair,
+                            timeframe = tf,
+                            expiryLabel = recommendedExp,
+                            expiryModeCode = activeExpiryMode.code,
+                            direction = decision.direction,
+                            score = decision.score,
+                            amount = resolvedAmount,
+                            payoutPercent = resolvedPayout
+                        ),
+                        delaySeconds = effectiveDelaySec
+                    )
+                }
+
                 AnalysisLogger.logDecision(
                     context = this,
                     decision = decision,
@@ -662,11 +877,13 @@ class ChartCaptureService : Service() {
                     candleSummary = candleResult.message,
                     payoutPercent = resolvedPayout,
                     tradeAmount = resolvedAmount,
-                    expiryModeCode = activeExpiryMode.code
+                    expiryModeCode = activeExpiryMode.code,
+                    isGhost = isGhostActive && decision.isActionable
                 )
 
                 val notifText = if (decision.isActionable) {
-                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($liveDetectedPair $tf→$recommendedExp [${activeExpiryMode.code}]) [${elapsedMs}ms]"
+                    val gTag = if (isGhostActive) "[GHOST] " else ""
+                    "${gTag}SIGNAL: ${decision.direction.name} ${decision.score}pts ($liveDetectedPair $tf→$recommendedExp [${activeExpiryMode.code}]) [${elapsedMs}ms]"
                 } else {
                     "NO TRADE ($liveDetectedPair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
                 }
@@ -679,6 +896,7 @@ class ChartCaptureService : Service() {
             }
         }
     }
+
     private fun saveVisionDebugSnapshot(
         source: Bitmap,
         labels: List<PriceAxisOCR.PriceLabel>,
@@ -790,11 +1008,13 @@ class ChartCaptureService : Service() {
         FloatingAnalyzerOverlay.setAnalyzeAction(null)
         FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
         FloatingAnalyzerOverlay.setExpiryModeChangedAction(null)
+        FloatingAnalyzerOverlay.setGhostModeChangedAction(null)
         FloatingAnalyzerOverlay.setTradeOutcomeAction(null)
         FloatingAnalyzerOverlay.setEntryConfirmedAction(null)
         FloatingAnalyzerOverlay.setTradeClearedAction(null)
         FloatingAnalyzerOverlay.hide()
 
+        activeGhostTrade = null
         pendingJournalCallback = null
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
