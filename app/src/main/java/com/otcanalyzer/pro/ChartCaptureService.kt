@@ -426,15 +426,7 @@ class ChartCaptureService : Service() {
     }
 
     private fun runGear1EcoWatchdog(fullBitmap: Bitmap) {
-        // Native-resolution (1:1 sharp) compact header + timer crop (zero downscale blur, 60% less pixels)
-        val roiHeight = (fullBitmap.height * if (fullBitmap.width > fullBitmap.height) 0.85f else 0.65f)
-            .toInt()
-            .coerceIn(120, fullBitmap.height)
-        val roiBitmap = Bitmap.createBitmap(fullBitmap, 0, 0, fullBitmap.width, roiHeight)
-
-        PriceAxisOCR.analyze(roiBitmap) { ocrResult ->
-            roiBitmap.recycle()
-
+        PriceAxisOCR.analyze(fullBitmap) { ocrResult ->
             val nowElapsed = SystemClock.elapsedRealtime()
             val meta = ocrResult.metadata
             val countdownSec = meta.countdownSeconds
