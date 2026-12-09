@@ -22,7 +22,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,12 +31,15 @@ class MainActivity : Activity() {
 
     private val OVERLAY_REQUEST_CODE = 100
     private val CAPTURE_REQUEST_CODE = 101
+    private val EXPORT_FILE_REQUEST_CODE = 102
 
     private var selectedTimeframe = "M1"
     private var selectedExpiry = "1m"
     private var selectedExpiryMode = ExpiryMode.DYNAMIC
     private var highConfidenceOnly = false
     private var defaultTradeAmount = 100.0
+    private var ghostModeEnabled = false
+    private var ghostDynamicDelaySec = 0
 
     private var guardLossEnabled = true
     private var guardWinEnabled = true
@@ -50,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var expiryModeDisplayText: TextView
     private lateinit var signalQualityDisplayText: TextView
     private lateinit var tradeAmountDisplayText: TextView
+    private lateinit var ghostModeDisplayText: TextView
     private lateinit var auditSummaryText: TextView
     private lateinit var logTextView: TextView
 
@@ -62,6 +65,8 @@ class MainActivity : Activity() {
         selectedExpiryMode = ExpiryMode.fromCode(prefs.getString("expiry_mode_code", "D"))
         highConfidenceOnly = prefs.getBoolean("high_confidence_only", false)
         defaultTradeAmount = prefs.getFloat("default_trade_amount", 100f).toDouble().coerceAtLeast(1.0)
+        ghostModeEnabled = prefs.getBoolean("ghost_mode_enabled", false)
+        ghostDynamicDelaySec = prefs.getInt("ghost_dynamic_delay_sec", 0)
 
         guardLossEnabled = prefs.getBoolean("guard_loss_enabled", true)
         guardWinEnabled = prefs.getBoolean("guard_win_enabled", true)
@@ -85,7 +90,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Prime Brain v2.1.2 • Precision 00:01 Close • D/F/A Expiry • OTC & REG Audit"
+            text = "Prime Brain v2.1.3 • Ghost Shadow Testing • D/F/A Expiry • OTC & REG Audit"
             textSize = 12.5f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, 6, 0, 24)
@@ -123,7 +128,6 @@ class MainActivity : Activity() {
         root.addView(stopBtn)
         root.addView(spacer(22))
 
-        // Strategy, Expiry Mode & Signal Quality Card
         val settingsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 24, 28, 24)
@@ -137,7 +141,7 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(56, 189, 248))
         }
         settingsCard.addView(timeframeDisplayText)
-        settingsCard.addView(spacer(10))
+        settingsCard.addView(spacer(8))
 
         val tfButton = createButton("SELECT TIMEFRAME", Color.rgb(51, 65, 85)) {
             showTimeframeDialog()
@@ -200,6 +204,32 @@ class MainActivity : Activity() {
         settingsCard.addView(qualityBtn)
         settingsCard.addView(spacer(14))
 
+        ghostModeDisplayText = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(192, 132, 252))
+        }
+        settingsCard.addView(ghostModeDisplayText)
+        settingsCard.addView(spacer(8))
+
+        val ghostToggleBtn = createButton("TOGGLE GHOST SHADOW TRADE (ON / OFF)", Color.rgb(124, 58, 237)) {
+            ghostModeEnabled = !ghostModeEnabled
+            getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("ghost_mode_enabled", ghostModeEnabled)
+                .apply()
+            FloatingAnalyzerOverlay.syncGhostMode(ghostModeEnabled)
+            refreshSettingsLabels()
+        }
+        settingsCard.addView(ghostToggleBtn)
+        settingsCard.addView(spacer(8))
+
+        val ghostDelayBtn = createButton("SET GHOST [D] ENTRY DELAY (0s / 3s / 5s / 8s)", Color.rgb(71, 85, 105)) {
+            showGhostDelayDialog()
+        }
+        settingsCard.addView(ghostDelayBtn)
+        settingsCard.addView(spacer(14))
+
         tradeAmountDisplayText = TextView(this).apply {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -222,7 +252,6 @@ class MainActivity : Activity() {
         root.addView(settingsCard)
         root.addView(spacer(20))
 
-        // Separated OTC & REGULAR Audit Card + Vision History
         val auditCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 24, 28, 24)
@@ -294,11 +323,11 @@ class MainActivity : Activity() {
         }
 
         val exportBtn = Button(this).apply {
-            text = "Export Log"
+            text = "Save Log"
             textSize = 12f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(37, 99, 235))
-            setOnClickListener { shareAuditExport() }
+            setOnClickListener { launchSaveExportPicker() }
         }
 
         logHeaderRow.addView(logTitle)
@@ -329,11 +358,42 @@ class MainActivity : Activity() {
         } else {
             "SIGNAL QUALITY: STANDARD (52+ pts)"
         }
+        val delayLabel = if (ghostDynamicDelaySec == 0) {
+            "0s (Instant Candle Open)"
+        } else {
+            "+${ghostDynamicDelaySec}s Human Delay in [D] Mode"
+        }
+        ghostModeDisplayText.text = if (ghostModeEnabled) {
+            "GHOST TRADE [G]: ON • $delayLabel"
+        } else {
+            "GHOST TRADE [G]: OFF • $delayLabel"
+        }
         tradeAmountDisplayText.text = String.format(
             Locale.US,
             "DEFAULT TRADE AMOUNT (FALLBACK): $%.2f",
             defaultTradeAmount
         )
+    }
+
+    private fun showGhostDelayDialog() {
+        val labels = arrayOf(
+            "0s — Instant Candle Open (Own Pace)",
+            "+3s — Fast Human Adjustment ([D] Mode Only)",
+            "+5s — Normal Human Adjustment ([D] Mode Only)",
+            "+8s — Slow Human Adjustment ([D] Mode Only)"
+        )
+        val values = arrayOf(0, 3, 5, 8)
+        AlertDialog.Builder(this)
+            .setTitle("Ghost [D] Dynamic Entry Delay")
+            .setItems(labels) { _, which ->
+                ghostDynamicDelaySec = values[which]
+                getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt("ghost_dynamic_delay_sec", ghostDynamicDelaySec)
+                    .apply()
+                refreshSettingsLabels()
+            }
+            .show()
     }
 
     private fun showTradeAmountDialog() {
@@ -445,6 +505,7 @@ class MainActivity : Activity() {
             .show()
     }
 
+
     private fun showVisionHistoryDialog() {
         val records = AnalysisLogger.readVisionHistory(this)
         if (records.isEmpty()) {
@@ -502,6 +563,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Close", null)
             .show()
     }
+
     private fun showTradeJournalDialog() {
         val records = AnalysisLogger.readTradeJournal(this)
         if (records.isEmpty()) {
@@ -514,7 +576,8 @@ class MainActivity : Activity() {
             val pnlStr = if (r.outcome in listOf("WIN", "LOSS", "REFUND")) {
                 String.format(Locale.US, " (%s$%.2f)", pSign, kotlin.math.abs(r.pnlDelta))
             } else ""
-            "#${idx + 1} [${r.marketType}/${r.orientation}] ${r.asset} ${r.direction} (${r.score}pts • ${r.expiry}[${r.expiryMode}]) • ${r.outcome}$pnlStr • ${timeFmt.format(Date(r.signalTimestamp))}"
+            val ghostTag = if (r.isGhost) "[GHOST] " else ""
+            "#${idx + 1} $ghostTag[${r.marketType}/${r.orientation}] ${r.asset} ${r.direction} (${r.score}pts • ${r.expiry}[${r.expiryMode}]) • ${r.outcome}$pnlStr • ${timeFmt.format(Date(r.signalTimestamp))}"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
@@ -535,13 +598,18 @@ class MainActivity : Activity() {
         }
 
         val pSign = if (rec.pnlDelta >= 0) "+" else "-"
+        val execType = if (rec.isGhost) "GHOST SHADOW TRADE" else "USER TRADE"
+        val priceLine = if (rec.entryPrice > 0.0 || rec.exitPrice > 0.0) {
+            String.format(Locale.US, "\nSpot Prices: Entry %.5f → Exit %.5f", rec.entryPrice, rec.exitPrice)
+        } else ""
+
         val meta = TextView(this).apply {
             text = String.format(
                 Locale.US,
-                "Market: %s (%s) • Asset: %s\nSignal: %s %dpts (%s → %s [Mode %s])\nStake: $%.2f @ %d%% • Outcome: %s (%s$%.2f)\nCalibration: %s\nRules: %s\nSignal: %s | Entry: %s | Result: %s",
-                rec.marketType, rec.orientation, rec.asset,
+                "Type: %s • Market: %s (%s) • Asset: %s\nSignal: %s %dpts (%s → %s [Mode %s])\nStake: $%.2f @ %d%% • Outcome: %s (%s$%.2f)%s\nCalibration: %s\nRules: %s\nSignal: %s | Entry: %s | Result: %s",
+                execType, rec.marketType, rec.orientation, rec.asset,
                 rec.direction, rec.score, rec.timeframe, rec.expiry, rec.expiryMode,
-                rec.tradeAmount, rec.payoutPercent, rec.outcome, pSign, kotlin.math.abs(rec.pnlDelta),
+                rec.tradeAmount, rec.payoutPercent, rec.outcome, pSign, kotlin.math.abs(rec.pnlDelta), priceLine,
                 rec.scaleSummary, rec.reasons,
                 timeFmt.format(Date(rec.signalTimestamp)),
                 if (rec.entryTimestamp > 0L) timeFmt.format(Date(rec.entryTimestamp)) else "Not logged",
@@ -595,23 +663,18 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun shareAuditExport() {
-        val file = AnalysisLogger.buildExportFile(this)
-        if (file == null || !file.exists()) {
-            Toast.makeText(this, "Could not generate export file", Toast.LENGTH_SHORT).show()
-            return
+
+    private fun launchSaveExportPicker() {
+        val fileName = "otc_analyzer_audit_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.txt"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, fileName)
         }
         try {
-            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "OTC Analyzer Pro Audit Export")
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Export OTC Analyzer Log"))
+            startActivityForResult(intent, EXPORT_FILE_REQUEST_CODE)
         } catch (e: Exception) {
-            Toast.makeText(this, "Export error: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Save picker error: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -619,6 +682,8 @@ class MainActivity : Activity() {
         super.onResume()
         val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
         selectedExpiryMode = ExpiryMode.fromCode(prefs.getString("expiry_mode_code", selectedExpiryMode.code))
+        ghostModeEnabled = prefs.getBoolean("ghost_mode_enabled", ghostModeEnabled)
+        ghostDynamicDelaySec = prefs.getInt("ghost_dynamic_delay_sec", ghostDynamicDelaySec)
         refreshSettingsLabels()
         updateOverlayStatus()
         refreshLogsAndAudit()
@@ -715,6 +780,19 @@ class MainActivity : Activity() {
             updateOverlayStatus()
         }
 
+        if (requestCode == EXPORT_FILE_REQUEST_CODE && resultCode == Activity.RESULT_OK && data?.data != null) {
+            val uri = data.data!!
+            try {
+                val textData = AnalysisLogger.buildExportText(this)
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(textData.toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(this, "Audit log saved ✓", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         if (requestCode == CAPTURE_REQUEST_CODE && resultCode == Activity.RESULT_OK && data != null) {
             val serviceIntent = Intent(this, ChartCaptureService::class.java).apply {
                 putExtra(ChartCaptureService.EXTRA_RESULT_CODE, resultCode)
@@ -759,3 +837,4 @@ class MainActivity : Activity() {
         }
     }
 }
+
