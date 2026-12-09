@@ -1,26 +1,28 @@
 package com.otcanalyzer.pro
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.ViewGroup
-import android.view.WindowInsets
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,287 +30,680 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private val backgroundColor = Color.rgb(15, 23, 42)
-    private val cardColor = Color.rgb(30, 41, 59)
-    private val greenColor = Color.rgb(34, 197, 94)
-    private val whiteColor = Color.WHITE
+    private val OVERLAY_REQUEST_CODE = 100
+    private val CAPTURE_REQUEST_CODE = 101
 
-    private lateinit var timeframeText: TextView
-    private lateinit var expiryText: TextView
-    private lateinit var cooldownText: TextView
-    private lateinit var guardsText: TextView
-    private lateinit var statusText: TextView
-    private lateinit var auditText: TextView
+    private var selectedTimeframe = "M1"
+    private var selectedExpiry = "1m"
+    private var selectedExpiryMode = ExpiryMode.DYNAMIC
+    private var highConfidenceOnly = false
+    private var defaultTradeAmount = 100.0
 
-    private var selectedTimeframe = "1 Minute"
-    private var selectedExpiry = "1 Minute"
-    private var selectedCooldown = "55 Seconds (1 M1 Candle)"
+    private var guardLossEnabled = true
+    private var guardWinEnabled = true
+    private var guardStateEnabled = true
+    private var demoGuardOverride = false
 
-    private val requestCode = 1001
-
-    private val timeframes = arrayOf(
-        "5 Seconds", "10 Seconds", "15 Seconds",
-        "30 Seconds", "1 Minute", "2 Minutes",
-        "5 Minutes", "15 Minutes", "30 Minutes",
-        "1 Hour", "4 Hours"
-    )
-
-    private val expiries = arrayOf(
-        "3 Seconds", "5 Seconds", "15 Seconds", "30 Seconds",
-        "1 Minute", "2 Minutes", "3 Minutes", "5 Minutes",
-        "15 Minutes", "30 Minutes", "1 Hour", "4 Hours"
-    )
-
-    private val cooldownOptions = arrayOf(
-        "30 Seconds",
-        "55 Seconds (1 M1 Candle)",
-        "2 Minutes",
-        "3 Minutes"
-    )
+    private lateinit var overlayStatusText: TextView
+    private lateinit var timeframeDisplayText: TextView
+    private lateinit var expiryDisplayText: TextView
+    private lateinit var expiryModeDisplayText: TextView
+    private lateinit var signalQualityDisplayText: TextView
+    private lateinit var tradeAmountDisplayText: TextView
+    private lateinit var auditSummaryText: TextView
+    private lateinit var logTextView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
-        selectedCooldown = prefs.getString("auto_cooldown_label", "55 Seconds (1 M1 Candle)")
-            ?: "55 Seconds (1 M1 Candle)"
+        selectedTimeframe = prefs.getString("default_tf", "M1") ?: "M1"
+        selectedExpiry = prefs.getString("default_exp", "1m") ?: "1m"
+        selectedExpiryMode = ExpiryMode.fromCode(prefs.getString("expiry_mode_code", "D"))
+        highConfidenceOnly = prefs.getBoolean("high_confidence_only", false)
+        defaultTradeAmount = prefs.getFloat("default_trade_amount", 100f).toDouble().coerceAtLeast(1.0)
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    2001
-                )
-            }
-        }
+        guardLossEnabled = prefs.getBoolean("guard_loss_enabled", true)
+        guardWinEnabled = prefs.getBoolean("guard_win_enabled", true)
+        guardStateEnabled = prefs.getBoolean("guard_state_enabled", true)
+        demoGuardOverride = prefs.getBoolean("demo_guard_override", false)
+
         val scrollView = ScrollView(this).apply {
-            setBackgroundColor(backgroundColor)
-            clipToPadding = false
-            setOnApplyWindowInsetsListener { view, insets ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom + dp(24))
-                } else {
-                    @Suppress("DEPRECATION")
-                    view.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom + dp(24))
-                }
-                insets
-            }
+            setBackgroundColor(Color.rgb(18, 22, 28))
         }
 
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(24))
+            setPadding(44, 52, 44, 52)
         }
 
-        scrollView.addView(layout)
-        setContentView(scrollView)
-
-        addText(layout, "OTC ANALYZER PRO", 26f, greenColor)
-        addText(layout, "Prime Brain Chart Analyzer", 14f, whiteColor)
-
-        addSpace(layout, 14)
-
-        statusText = addCard(
-            layout,
-            "ANALYZER STATUS",
-            "Waiting for chart connection"
-        )
-
-        addSpace(layout, 10)
-
-        auditText = addCard(
-            layout,
-            "DEMO WIN-RATE AUDIT",
-            AnalysisLogger.getAuditSummary(this).formattedSummary
-        )
-
-        addSpace(layout, 10)
-
-        guardsText = addCard(
-            layout,
-            "SESSION GUARDS & DEMO OVERRIDE",
-            formatGuardsSummary()
-        )
-
-        addSpace(layout, 10)
-
-        cooldownText = addCard(
-            layout,
-            "AUTO-SCAN COOLDOWN (AFTER SIGNAL)",
-            selectedCooldown
-        )
-
-        addSpace(layout, 10)
-
-        timeframeText = addCard(
-            layout,
-            "DEFAULT TIMEFRAME (FALLBACK)",
-            selectedTimeframe
-        )
-
-        addSpace(layout, 10)
-
-        expiryText = addCard(
-            layout,
-            "DEFAULT EXPIRY (FALLBACK)",
-            selectedExpiry
-        )
-
-        addSpace(layout, 14)
-
-        addButton(layout, "START CHART ANALYSIS") {
-            requestScreenCapture()
+        val title = TextView(this).apply {
+            text = "OTC Analyzer Pro"
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
         }
 
-        addButton(layout, "STOP SCREEN CAPTURE") {
-            stopScreenCapture()
+        val subtitle = TextView(this).apply {
+            text = "Prime Brain v2.1.2 • Precision 00:01 Close • D/F/A Expiry • OTC & REG Audit"
+            textSize = 12.5f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, 6, 0, 24)
         }
 
-        addButton(layout, "VIEW TRADE JOURNAL (3-SNAPSHOT)") {
-            showTradeJournalListDialog()
+        root.addView(title)
+        root.addView(subtitle)
+
+        overlayStatusText = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(28, 24, 28, 24)
+            setBackgroundColor(Color.rgb(30, 41, 59))
+        }
+        root.addView(overlayStatusText)
+        root.addView(spacer(16))
+
+        val overlayPermButton = createButton("1. GRANT OVERLAY PERMISSION", Color.rgb(37, 99, 235)) {
+            requestOverlayPermission()
+        }
+        root.addView(overlayPermButton)
+        root.addView(spacer(14))
+
+        val startBtn = createButton("2. START CHART ANALYSIS", Color.rgb(16, 185, 129)) {
+            startChartCapture()
+        }
+        root.addView(startBtn)
+        root.addView(spacer(14))
+
+        val stopBtn = createButton("STOP ANALYSIS", Color.rgb(220, 38, 38)) {
+            stopService(Intent(this, ChartCaptureService::class.java))
+            FloatingAnalyzerOverlay.hide()
+            Toast.makeText(this, "Analyzer stopped", Toast.LENGTH_SHORT).show()
+        }
+        root.addView(stopBtn)
+        root.addView(spacer(22))
+
+        // Strategy, Expiry Mode & Signal Quality Card
+        val settingsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 24, 28, 24)
+            setBackgroundColor(Color.rgb(30, 41, 59))
         }
 
-        addButton(layout, "VIEW LAST VISION SCAN") {
-            showLastVisionDebugDialog()
+        timeframeDisplayText = TextView(this).apply {
+            text = "DEFAULT TIMEFRAME (FALLBACK): $selectedTimeframe"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(56, 189, 248))
         }
+        settingsCard.addView(timeframeDisplayText)
+        settingsCard.addView(spacer(10))
 
-        addButton(layout, "SESSION GUARDS & DEMO OVERRIDE") {
+        val tfButton = createButton("SELECT TIMEFRAME", Color.rgb(51, 65, 85)) {
+            showTimeframeDialog()
+        }
+        settingsCard.addView(tfButton)
+        settingsCard.addView(spacer(14))
+
+        expiryModeDisplayText = TextView(this).apply {
+            text = "EXPIRY MODE [${selectedExpiryMode.code}]: ${selectedExpiryMode.label}"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(52, 211, 153))
+        }
+        settingsCard.addView(expiryModeDisplayText)
+        settingsCard.addView(spacer(8))
+
+        val expiryModeBtn = createButton("CYCLE EXPIRY MODE (D / F / A)", Color.rgb(14, 116, 144)) {
+            selectedExpiryMode = selectedExpiryMode.next()
+            getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("expiry_mode_code", selectedExpiryMode.code)
+                .apply()
+            FloatingAnalyzerOverlay.syncExpiryMode(selectedExpiryMode)
+            refreshSettingsLabels()
+        }
+        settingsCard.addView(expiryModeBtn)
+        settingsCard.addView(spacer(14))
+
+        expiryDisplayText = TextView(this).apply {
+            text = "FIXED / FALLBACK EXPIRY: $selectedExpiry"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(56, 189, 248))
+        }
+        settingsCard.addView(expiryDisplayText)
+        settingsCard.addView(spacer(8))
+
+        val expButton = createButton("SELECT FIXED / FALLBACK EXPIRY", Color.rgb(51, 65, 85)) {
+            showExpiryDialog()
+        }
+        settingsCard.addView(expButton)
+        settingsCard.addView(spacer(14))
+
+        signalQualityDisplayText = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(250, 204, 21))
+        }
+        settingsCard.addView(signalQualityDisplayText)
+        settingsCard.addView(spacer(8))
+
+        val qualityBtn = createButton("TOGGLE SIGNAL QUALITY (STD 52+ / HC 68+)", Color.rgb(109, 40, 217)) {
+            highConfidenceOnly = !highConfidenceOnly
+            getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("high_confidence_only", highConfidenceOnly)
+                .apply()
+            refreshSettingsLabels()
+        }
+        settingsCard.addView(qualityBtn)
+        settingsCard.addView(spacer(14))
+
+        tradeAmountDisplayText = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(226, 232, 240))
+        }
+        settingsCard.addView(tradeAmountDisplayText)
+        settingsCard.addView(spacer(8))
+
+        val amountBtn = createButton("SET DEFAULT TRADE AMOUNT ($)", Color.rgb(51, 65, 85)) {
+            showTradeAmountDialog()
+        }
+        settingsCard.addView(amountBtn)
+        settingsCard.addView(spacer(12))
+
+        val guardBtn = createButton("SESSION GUARDS & DEMO OVERRIDE", Color.rgb(180, 83, 9)) {
             showSessionGuardsDialog()
         }
+        settingsCard.addView(guardBtn)
 
-        addButton(layout, "SELECT AUTO COOLDOWN") {
-            showSelectionDialog(
-                "Select Auto-Scan Cooldown",
-                cooldownOptions,
-                selectedCooldown
-            ) { choice ->
-                selectedCooldown = choice
-                cooldownText.text = choice
-                getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("auto_cooldown_label", choice)
-                    .apply()
-            }
-        }
-        addButton(layout, "SELECT TIMEFRAME") {
-            showSelectionDialog(
-                "Select Default Candle Timeframe",
-                timeframes,
-                selectedTimeframe
-            ) { choice ->
-                selectedTimeframe = choice
-                timeframeText.text = choice
-            }
+        root.addView(settingsCard)
+        root.addView(spacer(20))
+
+        // Separated OTC & REGULAR Audit Card + Vision History
+        val auditCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 24, 28, 24)
+            setBackgroundColor(Color.rgb(30, 41, 59))
         }
 
-        addButton(layout, "SELECT EXPIRY") {
-            showSelectionDialog(
-                "Select Default Trade Expiry",
-                expiries,
-                selectedExpiry
-            ) { choice ->
-                selectedExpiry = choice
-                expiryText.text = choice
-            }
+        val auditTitle = TextView(this).apply {
+            text = "PERFORMANCE AUDIT (OTC vs REGULAR)"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(52, 211, 153))
+        }
+        auditCard.addView(auditTitle)
+        auditCard.addView(spacer(8))
+
+        auditSummaryText = TextView(this).apply {
+            text = "Loading stats..."
+            textSize = 12.5f
+            setTextColor(Color.rgb(226, 232, 240))
+        }
+        auditCard.addView(auditSummaryText)
+        auditCard.addView(spacer(14))
+
+        val visionBtn = createButton("VIEW LAST VISION SCAN", Color.rgb(14, 116, 144)) {
+            showLastVisionDialog()
+        }
+        auditCard.addView(visionBtn)
+        auditCard.addView(spacer(10))
+
+        val visionHistBtn = createButton("VIEW AUTO SCAN VISION HISTORY (15)", Color.rgb(3, 105, 161)) {
+            showVisionHistoryDialog()
+        }
+        auditCard.addView(visionHistBtn)
+        auditCard.addView(spacer(10))
+
+        val journalBtn = createButton("VIEW TRADE JOURNAL (3-SNAPSHOT)", Color.rgb(124, 58, 237)) {
+            showTradeJournalDialog()
+        }
+        auditCard.addView(journalBtn)
+        auditCard.addView(spacer(10))
+
+        val resetAuditBtn = createButton("RESET DEMO AUDIT (KEEP JOURNAL)", Color.rgb(71, 85, 105)) {
+            AlertDialog.Builder(this)
+                .setTitle("Reset Demo Win-Rate Counter?")
+                .setMessage("Clears the W/L/R counter for a fresh session while keeping your saved 3-snapshot Trade Journal intact.")
+                .setPositiveButton("Reset Counter") { _, _ ->
+                    AnalysisLogger.resetDemoAudit(this)
+                    auditSummaryText.postDelayed({ refreshLogsAndAudit() }, 200L)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        auditCard.addView(resetAuditBtn)
+
+        root.addView(auditCard)
+        root.addView(spacer(20))
+
+        val logHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        addButton(layout, "SIGNAL HISTORY & EXPORT") {
-            showSignalHistoryDialog()
+        val logTitle = TextView(this).apply {
+            text = "SIGNAL HISTORY & EXPORT"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(56, 189, 248))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        addButton(layout, "RESET DEMO AUDIT (KEEP JOURNAL)") {
-            confirmResetDemoAudit()
+        val exportBtn = Button(this).apply {
+            text = "Export Log"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(37, 99, 235))
+            setOnClickListener { shareAuditExport() }
         }
 
-        addSpace(layout, 16)
+        logHeaderRow.addView(logTitle)
+        logHeaderRow.addView(exportBtn)
+        root.addView(logHeaderRow)
+        root.addView(spacer(8))
 
-        addText(layout, "OTC Analyzer Pro v2.1.1-prime-brain", 12f, Color.LTGRAY)
+        logTextView = TextView(this).apply {
+            text = "No analyses logged yet."
+            textSize = 12f
+            setTextColor(Color.rgb(203, 213, 225))
+            setBackgroundColor(Color.rgb(30, 41, 59))
+            setPadding(24, 24, 24, 24)
+        }
+        root.addView(logTextView)
 
-        addText(
-            layout,
-            "Signal-only application. Manual trading only.",
-            12f,
-            Color.LTGRAY
+        scrollView.addView(root)
+        setContentView(scrollView)
+        refreshSettingsLabels()
+    }
+
+    private fun refreshSettingsLabels() {
+        timeframeDisplayText.text = "DEFAULT TIMEFRAME (FALLBACK): $selectedTimeframe"
+        expiryModeDisplayText.text = "EXPIRY MODE [${selectedExpiryMode.code}]: ${selectedExpiryMode.label}"
+        expiryDisplayText.text = "FIXED / FALLBACK EXPIRY: $selectedExpiry"
+        signalQualityDisplayText.text = if (highConfidenceOnly) {
+            "SIGNAL QUALITY: HIGH CONFIDENCE ONLY (68+ pts)"
+        } else {
+            "SIGNAL QUALITY: STANDARD (52+ pts)"
+        }
+        tradeAmountDisplayText.text = String.format(
+            Locale.US,
+            "DEFAULT TRADE AMOUNT (FALLBACK): $%.2f",
+            defaultTradeAmount
         )
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::auditText.isInitialized) {
-            auditText.text = AnalysisLogger.getAuditSummary(this).formattedSummary
+    private fun showTradeAmountDialog() {
+        val input = EditText(this).apply {
+            setText(String.format(Locale.US, "%.0f", defaultTradeAmount))
+            setSelection(text.length)
         }
-        if (::guardsText.isInitialized) {
-            guardsText.text = formatGuardsSummary()
-        }
-    }
-
-    private fun formatGuardsSummary(): String {
-        val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
-        val demoOverride = prefs.getBoolean("demo_guard_override", false)
-        if (demoOverride) {
-            return "DEMO OVERRIDE: ON (Collecting 100-trade dataset)"
-        }
-        val lossOn = prefs.getBoolean("guard_loss_enabled", true)
-        val winOn = prefs.getBoolean("guard_win_enabled", true)
-        val stateOn = prefs.getBoolean("guard_state_enabled", true)
-        return "Loss(3): ${if (lossOn) "ON" else "OFF"} • Win(+5): ${if (winOn) "ON" else "OFF"} • 6PM/4h: ${if (stateOn) "ON" else "OFF"}"
-    }
-
-    private fun showSessionGuardsDialog() {
-        val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
-        val labels = arrayOf(
-            "Loss Guard (Pause after 3 daily losses)",
-            "Win Guard (Stop at +5 net wins / withdraw)",
-            "Trader State Guard (Pause after 6 PM or >4h)",
-            "Demo Data-Collection Override (Bypass guards for testing)"
-        )
-        val checked = booleanArrayOf(
-            prefs.getBoolean("guard_loss_enabled", true),
-            prefs.getBoolean("guard_win_enabled", true),
-            prefs.getBoolean("guard_state_enabled", true),
-            prefs.getBoolean("demo_guard_override", false)
-        )
-
         AlertDialog.Builder(this)
-            .setTitle("Session Gatekeepers & Demo Override")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
+            .setTitle("Default Trade Amount ($)")
+            .setMessage("Used for P/L calculation whenever Pocket Option's Amount box is not readable on screen.")
+            .setView(input)
             .setPositiveButton("Save") { _, _ ->
-                prefs.edit()
-                    .putBoolean("guard_loss_enabled", checked[0])
-                    .putBoolean("guard_win_enabled", checked[1])
-                    .putBoolean("guard_state_enabled", checked[2])
-                    .putBoolean("demo_guard_override", checked[3])
-                    .apply()
-                guardsText.text = formatGuardsSummary()
+                val parsed = input.text.toString().trim().toDoubleOrNull()
+                if (parsed != null && parsed in 1.0..50000.0) {
+                    defaultTradeAmount = parsed
+                    getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putFloat("default_trade_amount", parsed.toFloat())
+                        .apply()
+                    refreshSettingsLabels()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
-    private fun requestScreenCapture() {
-        if (!Settings.canDrawOverlays(this)) {
-            showMessage("Please grant 'Display over other apps' permission first.")
+
+    private fun showSessionGuardsDialog() {
+        val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 24, 44, 12)
+        }
+
+        val lossCb = CheckBox(this).apply {
+            text = "Loss Guard: Pause after 3 daily losses"
+            isChecked = guardLossEnabled
+        }
+        val winCb = CheckBox(this).apply {
+            text = "Win Guard: Stop at +5 net wins / withdraw"
+            isChecked = guardWinEnabled
+        }
+        val stateCb = CheckBox(this).apply {
+            text = "Trader State Guard: Pause after 6 PM or >4h"
+            isChecked = guardStateEnabled
+        }
+        val overrideCb = CheckBox(this).apply {
+            text = "Demo Data-Collection Override (Bypass guards for testing)"
+            isChecked = demoGuardOverride
+        }
+
+        container.addView(lossCb)
+        container.addView(winCb)
+        container.addView(stateCb)
+        container.addView(overrideCb)
+
+        AlertDialog.Builder(this)
+            .setTitle("Session Gatekeepers & Demo Override")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                guardLossEnabled = lossCb.isChecked
+                guardWinEnabled = winCb.isChecked
+                guardStateEnabled = stateCb.isChecked
+                demoGuardOverride = overrideCb.isChecked
+                prefs.edit()
+                    .putBoolean("guard_loss_enabled", guardLossEnabled)
+                    .putBoolean("guard_win_enabled", guardWinEnabled)
+                    .putBoolean("guard_state_enabled", guardStateEnabled)
+                    .putBoolean("demo_guard_override", demoGuardOverride)
+                    .apply()
+                Toast.makeText(this, "Session guards updated", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showLastVisionDialog() {
+        val debugFile = File(cacheDir, ChartCaptureService.DEBUG_VISION_FILE)
+        if (!debugFile.exists()) {
+            Toast.makeText(this, "No vision scan recorded yet — run SCAN or AUTO first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bmp = BitmapFactory.decodeFile(debugFile.absolutePath)
+        if (bmp == null) {
+            Toast.makeText(this, "Could not load debug vision image", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 12)
+        }
+        val caption = TextView(this).apply {
+            text = "Yellow = Chart Crop | Cyan = OCR Price Lines | Green/Red = Reconstructed OHLC"
+            textSize = 11.5f
+            setPadding(0, 0, 0, 12)
+        }
+        val imgView = ImageView(this).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+        }
+        container.addView(caption)
+        container.addView(imgView)
+
+        AlertDialog.Builder(this)
+            .setTitle("Bot Vision View (Last Scan)")
+            .setView(container)
+            .setPositiveButton("Close") { _, _ -> bmp.recycle() }
+            .setOnDismissListener { if (!bmp.isRecycled) bmp.recycle() }
+            .show()
+    }
+
+    private fun showVisionHistoryDialog() {
+        val records = AnalysisLogger.readVisionHistory(this)
+        if (records.isEmpty()) {
+            Toast.makeText(this, "No AUTO/SCAN vision history yet — run a scan first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val labels = records.mapIndexed { idx, r ->
+            "#${idx + 1} [${r.triggerType}] ${r.asset} (${r.timeframe}→${r.expiry}) • ${r.direction} (${r.score}pts) • ${timeFmt.format(Date(r.timestamp))}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Auto & Manual Vision History (${records.size})")
+            .setItems(labels) { _, which ->
+                showSingleVisionHistoryRecord(records[which])
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showSingleVisionHistoryRecord(rec: AnalysisLogger.VisionScanRecord) {
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 20, 28, 20)
+        }
+        val metaText = TextView(this).apply {
+            text = "Trigger: ${rec.triggerType} (${rec.orientation}) • Market: ${rec.marketType}\n" +
+                "Pair: ${rec.asset} (${rec.timeframe}→${rec.expiry}) • Result: ${rec.direction} (${rec.score}pts)\n" +
+                "Time: ${timeFmt.format(Date(rec.timestamp))}\n" +
+                "Detail: ${rec.summary}"
+            textSize = 12f
+            setPadding(0, 0, 0, 14)
+        }
+        box.addView(metaText)
+
+        val f = File(rec.imagePath)
+        if (f.exists()) {
+            val bmp = BitmapFactory.decodeFile(f.absolutePath)
+            if (bmp != null) {
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                }
+                box.addView(iv)
+            }
+        }
+        scroll.addView(box)
+
+        AlertDialog.Builder(this)
+            .setTitle("Vision Scan • ${rec.asset}")
+            .setView(scroll)
+            .setPositiveButton("Back to List") { _, _ -> showVisionHistoryDialog() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+    private fun showTradeJournalDialog() {
+        val records = AnalysisLogger.readTradeJournal(this)
+        if (records.isEmpty()) {
+            Toast.makeText(this, "No 3-snapshot trades recorded yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val labels = records.mapIndexed { idx, r ->
+            val pSign = if (r.pnlDelta >= 0) "+" else "-"
+            val pnlStr = if (r.outcome in listOf("WIN", "LOSS", "REFUND")) {
+                String.format(Locale.US, " (%s$%.2f)", pSign, kotlin.math.abs(r.pnlDelta))
+            } else ""
+            "#${idx + 1} [${r.marketType}/${r.orientation}] ${r.asset} ${r.direction} (${r.score}pts • ${r.expiry}[${r.expiryMode}]) • ${r.outcome}$pnlStr • ${timeFmt.format(Date(r.signalTimestamp))}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Trade Journal (${records.size} Sets)")
+            .setItems(labels) { _, which ->
+                showTradeJournalDetail(records[which])
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showTradeJournalDetail(rec: AnalysisLogger.TradeJournalRecord) {
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 20, 28, 20)
+        }
+
+        val pSign = if (rec.pnlDelta >= 0) "+" else "-"
+        val meta = TextView(this).apply {
+            text = String.format(
+                Locale.US,
+                "Market: %s (%s) • Asset: %s\nSignal: %s %dpts (%s → %s [Mode %s])\nStake: $%.2f @ %d%% • Outcome: %s (%s$%.2f)\nCalibration: %s\nRules: %s\nSignal: %s | Entry: %s | Result: %s",
+                rec.marketType, rec.orientation, rec.asset,
+                rec.direction, rec.score, rec.timeframe, rec.expiry, rec.expiryMode,
+                rec.tradeAmount, rec.payoutPercent, rec.outcome, pSign, kotlin.math.abs(rec.pnlDelta),
+                rec.scaleSummary, rec.reasons,
+                timeFmt.format(Date(rec.signalTimestamp)),
+                if (rec.entryTimestamp > 0L) timeFmt.format(Date(rec.entryTimestamp)) else "Not logged",
+                if (rec.resultTimestamp > 0L) timeFmt.format(Date(rec.resultTimestamp)) else "Not graded"
+            )
+            textSize = 12f
+            setPadding(0, 0, 0, 14)
+        }
+        box.addView(meta)
+
+        val steps = listOf(
+            "1. SIGNAL SNAPSHOT (${timeFmt.format(Date(rec.signalTimestamp))})" to rec.signalImagePath,
+            "2. ENTRY SNAPSHOT (${if (rec.entryTimestamp > 0L) timeFmt.format(Date(rec.entryTimestamp)) else "N/A"})" to rec.entryImagePath,
+            "3. RESULT SNAPSHOT (${if (rec.resultTimestamp > 0L) timeFmt.format(Date(rec.resultTimestamp)) else "N/A"})" to rec.resultImagePath
+        )
+
+        for ((titleStr, path) in steps) {
+            val lbl = TextView(this).apply {
+                text = titleStr
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, 12, 0, 6)
+            }
+            box.addView(lbl)
+
+            val f = File(path)
+            if (path.isNotEmpty() && f.exists()) {
+                val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                if (bmp != null) {
+                    val iv = ImageView(this).apply {
+                        setImageBitmap(bmp)
+                        adjustViewBounds = true
+                    }
+                    box.addView(iv)
+                }
+            } else {
+                val missing = TextView(this).apply {
+                    text = "(Snapshot not captured)"
+                    textSize = 11.5f
+                }
+                box.addView(missing)
+            }
+        }
+
+        scroll.addView(box)
+        AlertDialog.Builder(this)
+            .setTitle("${rec.asset} • ${rec.outcome}")
+            .setView(scroll)
+            .setPositiveButton("Back to List") { _, _ -> showTradeJournalDialog() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun shareAuditExport() {
+        val file = AnalysisLogger.buildExportFile(this)
+        if (file == null || !file.exists()) {
+            Toast.makeText(this, "Could not generate export file", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "OTC Analyzer Pro Audit Export")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Export OTC Analyzer Log"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Export error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+        selectedExpiryMode = ExpiryMode.fromCode(prefs.getString("expiry_mode_code", selectedExpiryMode.code))
+        refreshSettingsLabels()
+        updateOverlayStatus()
+        refreshLogsAndAudit()
+    }
+
+    private fun refreshLogsAndAudit() {
+        val summary = AnalysisLogger.getAuditSummary(this)
+        auditSummaryText.text = summary.formattedSummary
+
+        val recentLogs = AnalysisLogger.readFormattedLogs(this, 12)
+        logTextView.text = if (recentLogs.isEmpty()) {
+            "No analyses logged yet."
+        } else {
+            recentLogs.joinToString("\n\n")
+        }
+    }
+
+    private fun updateOverlayStatus() {
+        val enabled =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+
+        if (enabled) {
+            overlayStatusText.text = "Overlay Permission: GRANTED ✓"
+            overlayStatusText.setTextColor(Color.rgb(52, 211, 153))
+        } else {
+            overlayStatusText.text = "Overlay Permission: REQUIRED (Tap Step 1)"
+            overlayStatusText.setTextColor(Color.rgb(248, 113, 113))
+        }
+    }
+
+    private fun showTimeframeDialog() {
+        val timeframes = arrayOf("S5", "S15", "S30", "M1", "M2", "M3", "M5", "M15", "M30", "H1", "H4")
+        AlertDialog.Builder(this)
+            .setTitle("Select Default Chart Timeframe")
+            .setItems(timeframes) { _, which ->
+                selectedTimeframe = timeframes[which]
+                getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("default_tf", selectedTimeframe)
+                    .apply()
+                refreshSettingsLabels()
+            }
+            .show()
+    }
+
+    private fun showExpiryDialog() {
+        val expiryLabels = arrayOf("15 Seconds", "30 Seconds", "1 Minute", "2 Minutes", "3 Minutes", "5 Minutes", "15 Minutes", "30 Minutes", "1 Hour", "4 Hours")
+        val expiryCodes = arrayOf("15s", "30s", "1m", "2m", "3m", "5m", "15m", "30m", "1h", "4h")
+
+        AlertDialog.Builder(this)
+            .setTitle("Select Fixed / Fallback Expiry")
+            .setItems(expiryLabels) { _, which ->
+                selectedExpiry = expiryCodes[which]
+                getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("default_exp", selectedExpiry)
+                    .apply()
+                refreshSettingsLabels()
+            }
+            .show()
+    }
+
+    private fun requestOverlayPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivity(intent)
+            startActivityForResult(intent, OVERLAY_REQUEST_CODE)
+        } else {
+            Toast.makeText(this, "Overlay permission already granted", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startChartCapture() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Please grant Overlay Permission first", Toast.LENGTH_SHORT).show()
+            requestOverlayPermission()
             return
         }
 
-        val manager = getSystemService(
-            Context.MEDIA_PROJECTION_SERVICE
-        ) as MediaProjectionManager
-
-        val captureIntent = manager.createScreenCaptureIntent()
-        startActivityForResult(captureIntent, requestCode)
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE_REQUEST_CODE)
     }
 
-    @Deprecated("Use of startActivityForResult for screen capture")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -316,318 +711,51 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode != this.requestCode) return
+        if (requestCode == OVERLAY_REQUEST_CODE) {
+            updateOverlayStatus()
+        }
 
-        if (resultCode == RESULT_OK && data != null) {
-            val serviceIntent = Intent(
-                this,
-                ChartCaptureService::class.java
-            ).apply {
+        if (requestCode == CAPTURE_REQUEST_CODE && resultCode == Activity.RESULT_OK && data != null) {
+            val serviceIntent = Intent(this, ChartCaptureService::class.java).apply {
                 putExtra(ChartCaptureService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(ChartCaptureService.EXTRA_RESULT_DATA, data)
-                putExtra(ChartCaptureService.EXTRA_DEFAULT_TIMEFRAME, formatShortTimeframe(selectedTimeframe))
-                putExtra(ChartCaptureService.EXTRA_DEFAULT_EXPIRY, formatShortExpiry(selectedExpiry))
-                putExtra(ChartCaptureService.EXTRA_AUTO_COOLDOWN_MS, parseCooldownMs(selectedCooldown))
+                putExtra(ChartCaptureService.EXTRA_DEFAULT_TIMEFRAME, selectedTimeframe)
+                putExtra(ChartCaptureService.EXTRA_DEFAULT_EXPIRY, selectedExpiry)
+                putExtra(ChartCaptureService.EXTRA_AUTO_COOLDOWN_MS, 45_000L)
             }
 
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent)
-                } else {
-                    startService(serviceIntent)
-                }
-
-                statusText.text = "Capture active (${formatShortTimeframe(selectedTimeframe)} • ${selectedCooldown.substringBefore(" (")})"
-            } catch (e: Exception) {
-                statusText.text = "Screen capture failed"
-                showMessage("Could not start screen capture: ${e.message}")
-            }
-        } else {
-            statusText.text = "Screen capture permission denied"
-            showMessage("Screen capture was cancelled.")
-        }
-    }
-
-    private fun stopScreenCapture() {
-        stopService(Intent(this, ChartCaptureService::class.java))
-        statusText.text = "Screen capture stopped"
-        auditText.text = AnalysisLogger.getAuditSummary(this).formattedSummary
-        showMessage("Screen capture stopped.")
-    }
-
-    private fun showTradeJournalListDialog() {
-        val records = AnalysisLogger.readTradeJournal(this)
-        if (records.isEmpty()) {
-            showMessage("No Trade Journal records saved yet. Run signals and tap +IN -> ✓W/✕L on QT Demo.")
-            return
-        }
-
-        val timeFmt = SimpleDateFormat("MMM dd hh:mm:ss a", Locale.getDefault())
-        val items = records.mapIndexed { idx, r ->
-            val tStr = timeFmt.format(Date(r.signalTimestamp))
-            "#${records.size - idx} [${r.outcome}] ${r.asset} (${r.orientation} ${r.timeframe}→${r.expiry}) ${r.direction} ${r.score}pts • $tStr"
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("Trade Journal (${records.size} Saved • 50P/50L Cap)")
-            .setItems(items) { _, which ->
-                showTradeJournalDetailDialog(records[which])
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showTradeJournalDetailDialog(rec: AnalysisLogger.TradeJournalRecord) {
-        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
-        val sigTime = if (rec.signalTimestamp > 0) timeFmt.format(Date(rec.signalTimestamp)) else "N/A"
-        val entTime = if (rec.entryTimestamp > 0) timeFmt.format(Date(rec.entryTimestamp)) else "Not logged"
-        val resTime = if (rec.resultTimestamp > 0) timeFmt.format(Date(rec.resultTimestamp)) else "Not graded"
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-        }
-
-        val metaView = TextView(this).apply {
-            text = "Asset: ${rec.asset} (${rec.orientation})\n" +
-                "Signal: ${rec.direction} ${rec.score}pts (${rec.timeframe} → ${rec.expiry})\n" +
-                "Outcome: ${rec.outcome}\n" +
-                "Calibration: ${rec.scaleSummary}\n" +
-                "Rules: ${rec.reasons}\n" +
-                "Timestamps: Signal $sigTime | Entry $entTime | Result $resTime"
-            textSize = 12f
-            setPadding(0, 0, 0, dp(10))
-        }
-        container.addView(metaView)
-
-        val snapPairs = listOf(
-            "1. SIGNAL SNAPSHOT ($sigTime)" to rec.signalImagePath,
-            "2. ENTRY SNAPSHOT ($entTime)" to rec.entryImagePath,
-            "3. RESULT SNAPSHOT ($resTime)" to rec.resultImagePath
-        )
-
-        for ((label, path) in snapPairs) {
-            val lblView = TextView(this).apply {
-                text = label
-                textSize = 12f
-                setPadding(0, dp(6), 0, dp(4))
-            }
-            container.addView(lblView)
-
-            val file = if (path.isNotEmpty()) File(path) else null
-            if (file != null && file.exists()) {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
-                if (bmp != null) {
-                    val iv = ImageView(this).apply {
-                        setImageBitmap(bmp)
-                        adjustViewBounds = true
-                    }
-                    container.addView(iv)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
             } else {
-                val missing = TextView(this).apply {
-                    text = "(No image captured for this step)"
-                    textSize = 11f
-                    setTextColor(Color.GRAY)
-                }
-                container.addView(missing)
+                startService(serviceIntent)
             }
-        }
 
-        val scroll = ScrollView(this).apply { addView(container) }
-
-        AlertDialog.Builder(this)
-            .setTitle("${rec.asset} • ${rec.outcome}")
-            .setView(scroll)
-            .setPositiveButton("Back") { _, _ -> showTradeJournalListDialog() }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-    private fun showLastVisionDebugDialog() {
-        val debugFile = File(cacheDir, ChartCaptureService.DEBUG_VISION_FILE)
-        if (!debugFile.exists()) {
-            showMessage("No vision scan captured yet. Run SCAN or AUTO on a live chart first.")
-            return
-        }
-        val bmp = BitmapFactory.decodeFile(debugFile.absolutePath)
-        if (bmp == null) {
-            showMessage("Could not load vision debug image.")
-            return
-        }
-        val imageView = ImageView(this).apply {
-            setImageBitmap(bmp)
-            adjustViewBounds = true
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Bot Vision View (Yellow=Crop, Cyan=Axis, G/R=Candles)")
-            .setView(imageView)
-            .setPositiveButton("Close") { _, _ ->
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-            .setOnDismissListener {
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-            .show()
-    }
-
-    private fun showSignalHistoryDialog() {
-        val summary = AnalysisLogger.getAuditSummary(this)
-        val logs = AnalysisLogger.readFormattedLogs(this, 25)
-        auditText.text = summary.formattedSummary
-
-        val bodyText = if (logs.isEmpty()) {
-            "${summary.formattedSummary}\n\nNo scans or demo outcomes logged yet.\nUse +IN then ✓W / ✕L on the overlay during live testing."
-        } else {
-            "${summary.formattedSummary}\n\n${logs.joinToString("\n\n")}"
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Signal History & Demo Audit")
-            .setMessage(bodyText)
-            .setPositiveButton("Close", null)
-            .setNeutralButton("Export Log") { _, _ ->
-                shareAuditExport()
-            }
-            .show()
-    }
-
-    private fun shareAuditExport() {
-        val exportFile = AnalysisLogger.buildExportFile(this)
-        if (exportFile == null || !exportFile.exists()) {
-            showMessage("Could not prepare audit export.")
-            return
-        }
-        val content = exportFile.readText()
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "OTC Analyzer Pro Audit Export")
-            putExtra(Intent.EXTRA_TEXT, content)
-        }
-        startActivity(Intent.createChooser(sendIntent, "Export OTC Analyzer Audit Log"))
-    }
-
-    private fun confirmResetDemoAudit() {
-        AlertDialog.Builder(this)
-            .setTitle("Reset Demo Audit Counters?")
-            .setMessage("This resets your Win/Loss stats to 0W / 0L for a fresh benchmark while preserving all saved 3-Snapshot Trade Journal evidence.")
-            .setPositiveButton("Reset Stats") { _, _ ->
-                AnalysisLogger.resetDemoAudit(this)
-                auditText.text = "Demo Audit: 0 trades logged yet\n(Trade Journal evidence preserved)"
-                showMessage("Demo audit counters reset (Trade Journal preserved).")
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun parseCooldownMs(label: String): Long {
-        return when {
-            label.startsWith("30") -> 30_000L
-            label.startsWith("2 ") -> 120_000L
-            label.startsWith("3 ") -> 180_000L
-            else -> 55_000L
+            Toast.makeText(this, "OTC Analyzer Pro started", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun formatShortTimeframe(label: String): String {
-        return when (label) {
-            "5 Seconds" -> "S5"
-            "10 Seconds" -> "S10"
-            "15 Seconds" -> "S15"
-            "30 Seconds" -> "S30"
-            "1 Minute" -> "M1"
-            "2 Minutes" -> "M2"
-            "5 Minutes" -> "M5"
-            "15 Minutes" -> "M15"
-            "30 Minutes" -> "M30"
-            "1 Hour" -> "H1"
-            "4 Hours" -> "H4"
-            else -> "M1"
-        }
-    }
-
-    private fun formatShortExpiry(label: String): String {
-        return when (label) {
-            "3 Seconds" -> "00:00:03"
-            "5 Seconds" -> "00:00:05"
-            "15 Seconds" -> "00:00:15"
-            "30 Seconds" -> "00:00:30"
-            "1 Minute" -> "00:01:00"
-            "2 Minutes" -> "00:02:00"
-            "3 Minutes" -> "00:03:00"
-            "5 Minutes" -> "00:05:00"
-            "15 Minutes" -> "00:15:00"
-            "30 Minutes" -> "00:30:00"
-            "1 Hour" -> "01:00:00"
-            "4 Hours" -> "04:00:00"
-            else -> "00:01:00"
-        }
-    }
-
-    private fun addText(parent: LinearLayout, value: String, size: Float, color: Int): TextView {
-        val text = TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(color)
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        parent.addView(text)
-        return text
-    }
-
-    private fun addCard(parent: LinearLayout, heading: String, value: String): TextView {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setBackgroundColor(cardColor)
-        }
-        addText(card, heading, 12f, Color.LTGRAY)
-        val valueText = addText(card, value, 16f, whiteColor)
-        parent.addView(
-            card,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-        return valueText
-    }
-
-    private fun addButton(parent: LinearLayout, label: String, action: () -> Unit) {
-        val button = Button(this).apply {
+    private fun createButton(
+        label: String,
+        bgColor: Int,
+        onClick: () -> Unit
+    ): Button {
+        return Button(this).apply {
             text = label
-            setOnClickListener { action() }
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setBackgroundColor(bgColor)
+            setPadding(24, 30, 24, 30)
+            setOnClickListener { onClick() }
         }
-        parent.addView(
-            button,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
-        )
     }
 
-    private fun showSelectionDialog(
-        title: String,
-        options: Array<String>,
-        current: String,
-        onSelected: (String) -> Unit
-    ) {
-        val checked = options.indexOf(current)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(options, checked) { dialog, which ->
-                onSelected(options[which])
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    private fun spacer(heightDp: Int): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                heightDp
+            )
+        }
     }
-
-    private fun showMessage(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-    }
-
-    private fun addSpace(parent: LinearLayout, height: Int) {
-        val space = TextView(this)
-        parent.addView(space, LinearLayout.LayoutParams(1, dp(height)))
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
