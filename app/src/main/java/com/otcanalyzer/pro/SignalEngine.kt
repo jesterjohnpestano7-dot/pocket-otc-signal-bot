@@ -166,19 +166,6 @@ object SignalEngine {
         if (candidateDir == TradeDirection.BUY) {
             val sup = snap.nearestSupport
             if (sup != null && sup.touchCount >= 4 && abs(curr.low - sup.price) <= srZone) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Support tested ${sup.touchCount}x", snap, topScore, candidateReasons)
-            }
-        } else {
-            val res = snap.nearestResistance
-            if (res != null && res.touchCount >= 4 && abs(curr.high - res.price) <= srZone) {
-                return blocked(assetLabel, tfLabel, recommendedExpiry, "Resistance tested ${res.touchCount}x", snap, topScore, candidateReasons)
-            }
-        }
-
-        val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
-        if (candidateDir == TradeDirection.BUY) {
-            val sup = snap.nearestSupport
-            if (sup != null && sup.touchCount >= 4 && abs(curr.low - sup.price) <= srZone) {
                 return blocked(assetLabel, tfLabel, recommendedExpiry, "Support tested ${sup.touchCount}x", snap)
             }
         } else {
