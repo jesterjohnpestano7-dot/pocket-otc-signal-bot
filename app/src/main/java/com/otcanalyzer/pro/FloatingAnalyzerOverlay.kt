@@ -42,8 +42,10 @@ object FloatingAnalyzerOverlay {
     private var isExpanded = true
     private var isAutoScan = true
     private var isAudioAlertEnabled = true
+    private var isGhostModeEnabled = false
     private var currentExpiryMode = ExpiryMode.DYNAMIC
 
+    private var ghostModePill: TextView? = null
     private var expiryModePill: TextView? = null
     private var autoPill: TextView? = null
     private var soundToggle: TextView? = null
@@ -91,6 +93,7 @@ object FloatingAnalyzerOverlay {
     private var onAnalyzeNow: (() -> Unit)? = null
     private var onAutoModeChanged: ((Boolean) -> Unit)? = null
     private var onExpiryModeChanged: ((ExpiryMode) -> Unit)? = null
+    private var onGhostModeChanged: ((Boolean) -> Unit)? = null
     private var onTradeOutcome: ((AnalysisLogger.TradeOutcome) -> Unit)? = null
     private var onEntryConfirmed: ((Long) -> Unit)? = null
     private var onTradeCleared: (() -> Unit)? = null
@@ -143,6 +146,10 @@ object FloatingAnalyzerOverlay {
         onExpiryModeChanged = action
     }
 
+    fun setGhostModeChangedAction(action: ((Boolean) -> Unit)?) {
+        onGhostModeChanged = action
+    }
+
     fun setTradeOutcomeAction(action: ((AnalysisLogger.TradeOutcome) -> Unit)?) {
         onTradeOutcome = action
     }
@@ -157,11 +164,27 @@ object FloatingAnalyzerOverlay {
 
     fun isAutoScanEnabled(): Boolean = isAutoScan
 
+    fun isGhostModeEnabled(): Boolean = isGhostModeEnabled
+
     fun getActiveExpiryMode(): ExpiryMode = currentExpiryMode
 
     fun syncExpiryMode(mode: ExpiryMode) {
         currentExpiryMode = mode
         mainHandler.post { updateExpiryModePillUI() }
+    }
+
+    fun syncGhostMode(enabled: Boolean) {
+        isGhostModeEnabled = enabled
+        mainHandler.post { updateGhostPillUI() }
+    }
+
+    fun showGhostStatus(bannerText: String, bgColor: Int, historyLine: String) {
+        mainHandler.post {
+            appendHistory(historyLine)
+            if (!isCurrentSignalActionable || entryWindowSecondsLeft <= 0) {
+                setSignalBanner(bannerText, bgColor)
+            }
+        }
     }
 
     fun setCaptureHidden(hidden: Boolean) {
@@ -282,6 +305,7 @@ object FloatingAnalyzerOverlay {
 
         val prefs = appCtx.getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
         isAudioAlertEnabled = prefs.getBoolean("audio_alerts_enabled", true)
+        isGhostModeEnabled = prefs.getBoolean("ghost_mode_enabled", false)
         currentExpiryMode = ExpiryMode.fromCode(prefs.getString("expiry_mode_code", "D"))
 
         val currentOrient = appCtx.resources.configuration.orientation
@@ -358,6 +382,7 @@ object FloatingAnalyzerOverlay {
 
         windowManager?.addView(miniButton, miniParams)
         windowManager?.addView(panel, overlayParams)
+        updateGhostPillUI()
         updateExpiryModePillUI()
         refreshActionButtonsState()
     }
@@ -391,9 +416,9 @@ object FloatingAnalyzerOverlay {
     private fun getPanelWidthPx(context: Context, orientation: Int): Int {
         val (screenW, _) = getScreenBounds(context)
         return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            276.dp(context).coerceAtMost((screenW * 0.40f).roundToInt())
+            284.dp(context).coerceAtMost((screenW * 0.42f).roundToInt())
         } else {
-            312.dp(context).coerceAtMost((screenW * 0.85f).roundToInt())
+            318.dp(context).coerceAtMost((screenW * 0.86f).roundToInt())
         }
     }
 
@@ -484,6 +509,7 @@ object FloatingAnalyzerOverlay {
             }
         }
     }
+
     private fun attachDragAndTap(view: View, onTap: (() -> Unit)? = null) {
         var initialX = 0
         var initialY = 0
@@ -570,7 +596,7 @@ object FloatingAnalyzerOverlay {
 
         val dragTitle = TextView(context).apply {
             text = "OTC PRO"
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             maxLines = 1
@@ -578,18 +604,42 @@ object FloatingAnalyzerOverlay {
         }
         attachDragAndTap(dragTitle)
 
+        ghostModePill = TextView(context).apply {
+            text = "G"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(6.dp(context), 3.dp(context), 6.dp(context), 3.dp(context))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 3.dp(context)
+            }
+            setOnClickListener {
+                isGhostModeEnabled = !isGhostModeEnabled
+                updateGhostPillUI()
+                context.getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("ghost_mode_enabled", isGhostModeEnabled)
+                    .apply()
+                onGhostModeChanged?.invoke(isGhostModeEnabled)
+            }
+        }
+
         expiryModePill = TextView(context).apply {
             text = currentExpiryMode.code
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(7.dp(context), 3.dp(context), 7.dp(context), 3.dp(context))
+            setPadding(6.dp(context), 3.dp(context), 6.dp(context), 3.dp(context))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = 4.dp(context)
+                marginEnd = 3.dp(context)
             }
             setOnClickListener {
                 currentExpiryMode = currentExpiryMode.next()
@@ -607,7 +657,7 @@ object FloatingAnalyzerOverlay {
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            setPadding(7.dp(context), 3.dp(context), 7.dp(context), 3.dp(context))
+            setPadding(6.dp(context), 3.dp(context), 6.dp(context), 3.dp(context))
             background = createPillDrawable(Color.rgb(16, 185, 129))
             setOnClickListener {
                 isAutoScan = !isAutoScan
@@ -619,7 +669,7 @@ object FloatingAnalyzerOverlay {
         soundToggle = TextView(context).apply {
             text = if (isAudioAlertEnabled) "🔊" else "🔇"
             textSize = 12f
-            setPadding(5.dp(context), 2.dp(context), 3.dp(context), 2.dp(context))
+            setPadding(4.dp(context), 2.dp(context), 2.dp(context), 2.dp(context))
             setOnClickListener {
                 isAudioAlertEnabled = !isAudioAlertEnabled
                 text = if (isAudioAlertEnabled) "🔊" else "🔇"
@@ -635,7 +685,7 @@ object FloatingAnalyzerOverlay {
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(56, 189, 248))
-            setPadding(5.dp(context), 2.dp(context), 4.dp(context), 2.dp(context))
+            setPadding(4.dp(context), 2.dp(context), 3.dp(context), 2.dp(context))
             setOnClickListener { toggleDrawerMode(DrawerMode.REASONING) }
         }
 
@@ -643,17 +693,19 @@ object FloatingAnalyzerOverlay {
             text = "—"
             textSize = 13f
             setTextColor(Color.LTGRAY)
-            setPadding(4.dp(context), 2.dp(context), 2.dp(context), 2.dp(context))
+            setPadding(3.dp(context), 2.dp(context), 2.dp(context), 2.dp(context))
             setOnClickListener { collapse() }
         }
 
         headerRow.addView(dragTitle)
+        headerRow.addView(ghostModePill)
         headerRow.addView(expiryModePill)
         headerRow.addView(autoPill)
         headerRow.addView(soundToggle)
         headerRow.addView(expandArrow)
         headerRow.addView(hideBtn)
         container.addView(headerRow)
+
         drawerContainer = LinearLayout(context).apply {
             this.orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -784,6 +836,7 @@ object FloatingAnalyzerOverlay {
 
         return container
     }
+
     private fun confirmEntry() {
         if (!hasActiveSignalForEntry) return
         if (confirmedEntriesCount >= 4) return
@@ -865,6 +918,15 @@ object FloatingAnalyzerOverlay {
         panel?.post { clampInsideScreen(ctx) }
     }
 
+    private fun updateGhostPillUI() {
+        ghostModePill?.apply {
+            text = "G"
+            background = createPillDrawable(
+                if (isGhostModeEnabled) Color.rgb(124, 58, 237) else Color.rgb(71, 85, 105)
+            )
+        }
+    }
+
     private fun updateExpiryModePillUI() {
         val bgColor = when (currentExpiryMode) {
             ExpiryMode.DYNAMIC -> Color.rgb(14, 116, 144)
@@ -907,6 +969,8 @@ object FloatingAnalyzerOverlay {
         panel?.visibility = View.VISIBLE
         appContext?.let { clampInsideScreen(it) }
     }
+
+
     private fun recordOutcome(outcome: AnalysisLogger.TradeOutcome) {
         val remainingToGrade = confirmedEntriesCount - loggedOutcomesCount
         if (remainingToGrade <= 0) return
@@ -1002,6 +1066,7 @@ object FloatingAnalyzerOverlay {
             val ctx = appContext
             val guardWarning = if (ctx != null) checkSessionGatekeeperWarning(ctx) else null
             val modeCode = currentExpiryMode.code
+            val ghostPrefix = if (isGhostModeEnabled) "[G] " else ""
 
             when (action) {
                 "BUY" -> {
@@ -1014,9 +1079,9 @@ object FloatingAnalyzerOverlay {
                         hasActiveSignalForEntry = true
                         confirmedEntriesCount = 0
                         loggedOutcomesCount = 0
-                        currentSignalSummary = "BUY ${score}pts • $expiry [$modeCode]"
+                        currentSignalSummary = "${ghostPrefix}BUY ${score}pts • $expiry [$modeCode]"
                         entryWindowSecondsLeft = 12
-                        appendHistory("$pair • BUY ${score}pts ($expiry [$modeCode])")
+                        appendHistory("$pair • ${ghostPrefix}BUY ${score}pts ($expiry [$modeCode])")
                         ctx?.let { triggerSignalFeedback(it, "BUY", pair, expiry, score) }
                         mainHandler.post(entryCountdownRunnable)
                     }
@@ -1031,9 +1096,9 @@ object FloatingAnalyzerOverlay {
                         hasActiveSignalForEntry = true
                         confirmedEntriesCount = 0
                         loggedOutcomesCount = 0
-                        currentSignalSummary = "SELL ${score}pts • $expiry [$modeCode]"
+                        currentSignalSummary = "${ghostPrefix}SELL ${score}pts • $expiry [$modeCode]"
                         entryWindowSecondsLeft = 12
-                        appendHistory("$pair • SELL ${score}pts ($expiry [$modeCode])")
+                        appendHistory("$pair • ${ghostPrefix}SELL ${score}pts ($expiry [$modeCode])")
                         ctx?.let { triggerSignalFeedback(it, "SELL", pair, expiry, score) }
                         mainHandler.post(entryCountdownRunnable)
                     }
@@ -1136,6 +1201,7 @@ object FloatingAnalyzerOverlay {
         } catch (_: Exception) {
         }
 
+        ghostModePill = null
         expiryModePill = null
         autoPill = null
         soundToggle = null
@@ -1153,3 +1219,4 @@ object FloatingAnalyzerOverlay {
         lossButton = null
     }
 }
+
