@@ -1119,16 +1119,6 @@ object FloatingAnalyzerOverlay {
                         bgColor = if (guardWarning != null) Color.rgb(180, 83, 9) else Color.rgb(51, 65, 85)
                     )
                 }
-                }
-                else -> {
-                    isCurrentSignalActionable = false
-                    val shortBlock = reasons.firstOrNull() ?: "WAIT"
-                    appendHistory("$pair • NO TRADE ($shortBlock)")
-                    setSignalBanner(
-                        text = guardWarning ?: "NO TRADE • $shortBlock",
-                        bgColor = if (guardWarning != null) Color.rgb(180, 83, 9) else Color.rgb(51, 65, 85)
-                    )
-                }
             }
 
             refreshActionButtonsState()
