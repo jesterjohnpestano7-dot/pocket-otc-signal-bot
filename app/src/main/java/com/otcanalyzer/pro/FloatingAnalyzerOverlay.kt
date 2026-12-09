@@ -37,6 +37,7 @@ object FloatingAnalyzerOverlay {
     private var miniButton: TextView? = null
     private var panel: LinearLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var miniParams: WindowManager.LayoutParams? = null
 
     private var isExpanded = true
     private var isAutoScan = true
@@ -292,8 +293,23 @@ object FloatingAnalyzerOverlay {
                 WindowManager.LayoutParams.TYPE_PHONE
 
         val (defaultX, defaultY) = getDefaultDock(appCtx, currentOrient)
+        val panelW = getPanelWidthPx(appCtx, currentOrient)
 
         overlayParams = WindowManager.LayoutParams(
+            panelW,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = defaultX
+            y = defaultY
+        }
+
+        miniParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
@@ -309,11 +325,11 @@ object FloatingAnalyzerOverlay {
 
         miniButton = TextView(appCtx).apply {
             text = "OTC"
-            textSize = 11.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(12.dp(appCtx), 8.dp(appCtx), 12.dp(appCtx), 8.dp(appCtx))
+            setPadding(14.dp(appCtx), 9.dp(appCtx), 14.dp(appCtx), 9.dp(appCtx))
             background = GradientDrawable().apply {
                 setColor(Color.argb(235, 16, 185, 129))
                 cornerRadius = 14.dp(appCtx).toFloat()
@@ -324,7 +340,7 @@ object FloatingAnalyzerOverlay {
 
         panel = buildHUD(appCtx)
 
-        windowManager?.addView(miniButton, overlayParams)
+        windowManager?.addView(miniButton, miniParams)
         windowManager?.addView(panel, overlayParams)
         refreshActionButtonsState()
     }
@@ -342,15 +358,15 @@ object FloatingAnalyzerOverlay {
     private fun getDefaultDock(context: Context, orientation: Int): Pair<Int, Int> {
         val (screenW, screenH) = getScreenBounds(context)
         val panelWidth = getPanelWidthPx(context, orientation)
-        val estPanelHeight = 122.dp(context)
+        val estPanelHeight = 128.dp(context)
 
         return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
             val x = (screenW - panelWidth - 6.dp(context)).coerceAtLeast(4.dp(context))
-            val y = (screenH - estPanelHeight - 10.dp(context)).coerceAtLeast(4.dp(context))
+            val y = (screenH - estPanelHeight - 8.dp(context)).coerceAtLeast(4.dp(context))
             x to y
         } else {
             val x = (screenW - panelWidth - 6.dp(context)).coerceAtLeast(4.dp(context))
-            val y = (screenH - estPanelHeight - 64.dp(context)).coerceAtLeast(24.dp(context))
+            val y = (screenH - estPanelHeight - 54.dp(context)).coerceAtLeast(24.dp(context))
             x to y
         }
     }
@@ -358,9 +374,9 @@ object FloatingAnalyzerOverlay {
     private fun getPanelWidthPx(context: Context, orientation: Int): Int {
         val (screenW, _) = getScreenBounds(context)
         return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            246.dp(context).coerceAtMost((screenW * 0.35f).roundToInt())
+            264.dp(context).coerceAtMost((screenW * 0.38f).roundToInt())
         } else {
-            272.dp(context).coerceAtMost((screenW * 0.74f).roundToInt())
+            304.dp(context).coerceAtMost((screenW * 0.82f).roundToInt())
         }
     }
 
@@ -368,6 +384,7 @@ object FloatingAnalyzerOverlay {
         val currentPanel = panel ?: return
         val newWidth = getPanelWidthPx(context, orientation)
 
+        overlayParams?.width = newWidth
         val lp = currentPanel.layoutParams
         if (lp != null && lp.width != newWidth) {
             lp.width = newWidth
@@ -403,7 +420,12 @@ object FloatingAnalyzerOverlay {
 
             try {
                 if (currentPanel.windowToken != null) wm.updateViewLayout(currentPanel, params)
-                if (currentMini.windowToken != null) wm.updateViewLayout(currentMini, params)
+                if (currentMini.windowToken != null) {
+                    val mLp = miniParams ?: params
+                    mLp.x = dockX
+                    mLp.y = dockY
+                    wm.updateViewLayout(currentMini, mLp)
+                }
             } catch (_: Exception) {
             }
         }
@@ -418,7 +440,7 @@ object FloatingAnalyzerOverlay {
 
         val (screenW, screenH) = getScreenBounds(context)
         val viewW = if (activeView.width > 0) activeView.width else getPanelWidthPx(context, lastOrientation)
-        val viewH = if (activeView.height > 0) activeView.height else 122.dp(context)
+        val viewH = if (activeView.height > 0) activeView.height else 128.dp(context)
 
         val maxX = (screenW - viewW - 2.dp(context)).coerceAtLeast(0)
         val maxY = (screenH - viewH - 2.dp(context)).coerceAtLeast(0)
@@ -435,12 +457,16 @@ object FloatingAnalyzerOverlay {
             params.y = clampedY
             try {
                 if (panel?.windowToken != null) wm.updateViewLayout(panel, params)
-                if (miniButton?.windowToken != null) wm.updateViewLayout(miniButton, params)
+                if (miniButton?.windowToken != null) {
+                    val mLp = miniParams ?: params
+                    mLp.x = clampedX
+                    mLp.y = clampedY
+                    wm.updateViewLayout(miniButton, mLp)
+                }
             } catch (_: Exception) {
             }
         }
     }
-
     private fun attachDragAndTap(view: View, onTap: (() -> Unit)? = null) {
         var initialX = 0
         var initialY = 0
@@ -470,8 +496,8 @@ object FloatingAnalyzerOverlay {
                     if (abs(dx) > 6 || abs(dy) > 6) moved = true
 
                     val (screenW, screenH) = getScreenBounds(ctx)
-                    val viewW = if (v.width > 0) v.width else 220.dp(ctx)
-                    val viewH = if (v.height > 0) v.height else 100.dp(ctx)
+                    val viewW = if (v.width > 0) v.width else 240.dp(ctx)
+                    val viewH = if (v.height > 0) v.height else 110.dp(ctx)
 
                     params.x = (initialX + dx).coerceIn(0, (screenW - viewW).coerceAtLeast(0))
                     params.y = (initialY + dy).coerceIn(0, (screenH - viewH).coerceAtLeast(0))
@@ -479,7 +505,12 @@ object FloatingAnalyzerOverlay {
 
                     try {
                         if (panel?.windowToken != null) wm.updateViewLayout(panel, params)
-                        if (miniButton?.windowToken != null) wm.updateViewLayout(miniButton, params)
+                        if (miniButton?.windowToken != null) {
+                            val mLp = miniParams ?: params
+                            mLp.x = params.x
+                            mLp.y = params.y
+                            wm.updateViewLayout(miniButton, mLp)
+                        }
                     } catch (_: Exception) {
                     }
                     true
@@ -581,7 +612,6 @@ object FloatingAnalyzerOverlay {
         headerRow.addView(expandArrow)
         headerRow.addView(hideBtn)
         container.addView(headerRow)
-
         drawerContainer = LinearLayout(context).apply {
             this.orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -707,7 +737,6 @@ object FloatingAnalyzerOverlay {
 
         return container
     }
-
     private fun confirmEntry() {
         if (!hasActiveSignalForEntry) return
         if (confirmedEntriesCount >= 4) return
@@ -799,8 +828,16 @@ object FloatingAnalyzerOverlay {
     private fun collapse() {
         isExpanded = false
         panel?.visibility = View.GONE
-        miniButton?.visibility = View.VISIBLE
-        appContext?.let { clampInsideScreen(it) }
+        miniButton?.let { btn ->
+            val mLp = miniParams
+            val pLp = overlayParams
+            if (mLp != null && pLp != null) {
+                mLp.x = pLp.x
+                mLp.y = pLp.y
+                try { windowManager?.updateViewLayout(btn, mLp) } catch (_: Exception) {}
+            }
+            btn.visibility = View.VISIBLE
+        }
     }
 
     private fun expand() {
@@ -809,6 +846,7 @@ object FloatingAnalyzerOverlay {
         panel?.visibility = View.VISIBLE
         appContext?.let { clampInsideScreen(it) }
     }
+
     private fun recordOutcome(isWin: Boolean) {
         val remainingToGrade = confirmedEntriesCount - loggedOutcomesCount
         if (remainingToGrade <= 0) return
@@ -1012,6 +1050,7 @@ object FloatingAnalyzerOverlay {
         miniButton = null
         panel = null
         overlayParams = null
+        miniParams = null
         appContext = null
         isUserDragging = false
         activeDrawerMode = DrawerMode.NONE
