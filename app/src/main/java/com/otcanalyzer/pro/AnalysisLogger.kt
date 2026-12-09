@@ -16,11 +16,21 @@ object AnalysisLogger {
     private const val FILE_NAME = "analysis_history.jsonl"
     private const val JOURNAL_FILE_NAME = "trade_journal.jsonl"
     private const val JOURNAL_DIR_NAME = "trade_journal_snaps"
-    private const val MAX_JOURNAL_PER_ORIENTATION = 50
+    private const val VISION_HISTORY_FILE = "vision_scan_history.jsonl"
+    private const val VISION_HISTORY_DIR = "vision_scan_snaps"
+    private const val MAX_JOURNAL_PER_MARKET = 50
+    private const val MAX_VISION_HISTORY = 15
+
+    enum class TradeOutcome(val code: String) {
+        WIN("WIN"),
+        LOSS("LOSS"),
+        REFUND("REFUND")
+    }
 
     data class AnalysisEntry(
         val timeframe: String = "Unknown",
         val expiry: String = "Unknown",
+        val expiryMode: String = "D",
         val quality: String = "Unknown",
         val zoom: String = "Unknown",
         val scale: String = "Unknown",
@@ -30,9 +40,11 @@ object AnalysisLogger {
         val processingMs: Long = 0L,
         val status: String = "Completed",
         val asset: String = "Unknown",
+        val isOtc: Boolean = true,
         val direction: String = "NO_TRADE",
         val score: Int = 0,
         val payoutPercent: Int? = null,
+        val tradeAmount: Double? = null,
         val reasons: List<String> = emptyList(),
         val outcome: String = "PENDING",
         val orientation: String = "UNKNOWN"
@@ -43,20 +55,27 @@ object AnalysisLogger {
         val totalSignals: Int,
         val wins: Int,
         val losses: Int,
+        val refunds: Int,
         val winRatePercent: Double,
-        val journalCountPortrait: Int,
-        val journalCountLandscape: Int,
+        val netProfitLoss: Double,
+        val journalCountOtc: Int,
+        val journalCountReg: Int,
         val formattedSummary: String
     )
 
     data class TradeJournalRecord(
         val tradeId: Long,
         val orientation: String,
+        val marketType: String,
         val asset: String,
         val timeframe: String,
         val expiry: String,
+        val expiryMode: String,
         val direction: String,
         val score: Int,
+        val payoutPercent: Int,
+        val tradeAmount: Double,
+        val pnlDelta: Double,
         val reasons: String,
         val scaleSummary: String,
         val signalTimestamp: Long,
@@ -66,6 +85,21 @@ object AnalysisLogger {
         val signalImagePath: String,
         val entryImagePath: String,
         val resultImagePath: String
+    )
+
+    data class VisionScanRecord(
+        val scanId: Long,
+        val timestamp: Long,
+        val orientation: String,
+        val marketType: String,
+        val asset: String,
+        val timeframe: String,
+        val expiry: String,
+        val direction: String,
+        val score: Int,
+        val triggerType: String,
+        val summary: String,
+        val imagePath: String
     )
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -82,20 +116,23 @@ object AnalysisLogger {
         }
     }
 
-    private fun saveFullResJpeg(context: Context, bitmap: Bitmap, fileName: String): String {
+    fun resolveMarketType(asset: String, isOtcFlag: Boolean = false): String {
+        return if (isOtcFlag || asset.contains("OTC", ignoreCase = true)) "OTC" else "REGULAR"
+    }
+
+    private fun saveJpeg(context: Context, dirName: String, bitmap: Bitmap, fileName: String, quality: Int = 90): String {
         return try {
-            val dir = File(context.applicationContext.filesDir, JOURNAL_DIR_NAME)
+            val dir = File(context.applicationContext.filesDir, dirName)
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, fileName)
             FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, fos)
             }
             outFile.absolutePath
         } catch (_: Exception) {
             ""
         }
     }
-
     fun log(
         context: Context,
         entry: AnalysisEntry
@@ -106,27 +143,27 @@ object AnalysisLogger {
         } else {
             entry.orientation
         }
+        val marketType = resolveMarketType(entry.asset, entry.isOtc)
 
         executor.execute {
             try {
                 val record = JSONObject().apply {
                     put("timestamp", System.currentTimeMillis())
                     put("type", "SCAN")
+                    put("marketType", marketType)
                     put("asset", entry.asset)
                     put("timeframe", entry.timeframe)
                     put("expiry", entry.expiry)
+                    put("expiryMode", entry.expiryMode)
                     put("direction", entry.direction)
                     put("score", entry.score)
                     if (entry.payoutPercent != null) put("payoutPercent", entry.payoutPercent)
+                    if (entry.tradeAmount != null) put("tradeAmount", entry.tradeAmount)
                     put("outcome", entry.outcome)
                     put("orientation", resolvedOrientation)
                     put("reasons", entry.reasons.joinToString(" | "))
-                    put("quality", entry.quality)
-                    put("zoom", entry.zoom)
                     put("scale", entry.scale)
                     put("candles", entry.candleSummary)
-                    put("region", entry.regionSummary)
-                    put("ocr", entry.ocrSummary)
                     put("processingMs", entry.processingMs)
                     put("status", entry.status)
                 }
@@ -145,17 +182,22 @@ object AnalysisLogger {
         processingMs: Long,
         scaleSummary: String = "Calibrated",
         candleSummary: String = "",
-        payoutPercent: Int? = null
+        payoutPercent: Int? = null,
+        tradeAmount: Double? = null,
+        expiryModeCode: String = "D"
     ) {
         log(
             context = context,
             entry = AnalysisEntry(
                 asset = decision.asset,
+                isOtc = decision.asset.contains("OTC", ignoreCase = true),
                 timeframe = decision.timeframe,
                 expiry = decision.expiry,
+                expiryMode = expiryModeCode,
                 direction = decision.direction.name,
                 score = decision.score,
                 payoutPercent = payoutPercent,
+                tradeAmount = tradeAmount,
                 reasons = decision.reasons,
                 scale = scaleSummary,
                 candleSummary = candleSummary,
@@ -167,30 +209,117 @@ object AnalysisLogger {
         )
     }
 
+    fun saveVisionHistoryFrame(
+        context: Context,
+        debugBitmap: Bitmap,
+        decision: SignalDecision,
+        isManualTrigger: Boolean,
+        scaleSummary: String
+    ) {
+        val appContext = context.applicationContext
+        val orientation = detectOrientationLabel(appContext)
+        val marketType = resolveMarketType(decision.asset)
+        val scanId = System.currentTimeMillis()
+        val bmpCopy = debugBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+
+        executor.execute {
+            try {
+                val imgPath = saveJpeg(appContext, VISION_HISTORY_DIR, bmpCopy, "vision_${scanId}.jpg", 82)
+                val obj = JSONObject().apply {
+                    put("scanId", scanId)
+                    put("timestamp", scanId)
+                    put("orientation", orientation)
+                    put("marketType", marketType)
+                    put("asset", decision.asset)
+                    put("timeframe", decision.timeframe)
+                    put("expiry", decision.expiry)
+                    put("direction", decision.direction.name)
+                    put("score", decision.score)
+                    put("triggerType", if (isManualTrigger) "MANUAL" else "AUTO")
+                    put("summary", "${decision.blockedReason ?: decision.reasons.firstOrNull() ?: "OK"} | $scaleSummary")
+                    put("imagePath", imgPath)
+                }
+                val vFile = File(appContext.filesDir, VISION_HISTORY_FILE)
+                vFile.appendText(obj.toString() + "\n")
+
+                val lines = vFile.readLines().filter { it.isNotBlank() }
+                if (lines.size > MAX_VISION_HISTORY) {
+                    val toDrop = lines.take(lines.size - MAX_VISION_HISTORY)
+                    for (dropLine in toDrop) {
+                        try {
+                            val oldPath = JSONObject(dropLine).optString("imagePath", "")
+                            if (oldPath.isNotEmpty()) File(oldPath).delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val kept = lines.takeLast(MAX_VISION_HISTORY)
+                    vFile.writeText(kept.joinToString("\n") + "\n")
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (!bmpCopy.isRecycled) bmpCopy.recycle()
+            }
+        }
+    }
+
+    fun readVisionHistory(context: Context): List<VisionScanRecord> {
+        val vFile = File(context.applicationContext.filesDir, VISION_HISTORY_FILE)
+        if (!vFile.exists()) return emptyList()
+        return vFile.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
+            try {
+                val o = JSONObject(line)
+                VisionScanRecord(
+                    scanId = o.optLong("scanId", 0L),
+                    timestamp = o.optLong("timestamp", 0L),
+                    orientation = o.optString("orientation", "UNKNOWN"),
+                    marketType = o.optString("marketType", "OTC"),
+                    asset = o.optString("asset", "UNKNOWN"),
+                    timeframe = o.optString("timeframe", "M1"),
+                    expiry = o.optString("expiry", "1m"),
+                    direction = o.optString("direction", "NO_TRADE"),
+                    score = o.optInt("score", 0),
+                    triggerType = o.optString("triggerType", "AUTO"),
+                    summary = o.optString("summary", ""),
+                    imagePath = o.optString("imagePath", "")
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }.reversed()
+    }
     fun startTradeJournalSignal(
         context: Context,
         cleanBitmap: Bitmap,
         decision: SignalDecision,
-        scaleSummary: String
+        scaleSummary: String,
+        payoutPercent: Int = 92,
+        tradeAmount: Double = 100.0,
+        expiryModeCode: String = "D"
     ) {
         if (!decision.isActionable) return
         val appContext = context.applicationContext
         val orientation = detectOrientationLabel(appContext)
+        val marketType = resolveMarketType(decision.asset)
         val tradeId = System.currentTimeMillis()
         activeJournalTradeId = tradeId
         val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
 
         executor.execute {
             try {
-                val sigPath = saveFullResJpeg(appContext, bmpCopy, "trade_${tradeId}_1_signal.jpg")
+                val sigPath = saveJpeg(appContext, JOURNAL_DIR_NAME, bmpCopy, "trade_${tradeId}_1_signal.jpg", 92)
                 val obj = JSONObject().apply {
                     put("tradeId", tradeId)
                     put("orientation", orientation)
+                    put("marketType", marketType)
                     put("asset", decision.asset)
                     put("timeframe", decision.timeframe)
                     put("expiry", decision.expiry)
+                    put("expiryMode", expiryModeCode)
                     put("direction", decision.direction.name)
                     put("score", decision.score)
+                    put("payoutPercent", payoutPercent)
+                    put("tradeAmount", tradeAmount)
+                    put("pnlDelta", 0.0)
                     put("reasons", decision.reasons.joinToString(" | "))
                     put("scaleSummary", scaleSummary)
                     put("signalTimestamp", tradeId)
@@ -203,7 +332,7 @@ object AnalysisLogger {
                 }
                 val jFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
                 jFile.appendText(obj.toString() + "\n")
-                pruneJournalByOrientation(appContext)
+                pruneJournalByMarket(appContext)
             } catch (_: Exception) {
             } finally {
                 if (!bmpCopy.isRecycled) bmpCopy.recycle()
@@ -223,7 +352,7 @@ object AnalysisLogger {
 
         executor.execute {
             try {
-                val entryPath = saveFullResJpeg(appContext, bmpCopy, "trade_${targetId}_2_entry.jpg")
+                val entryPath = saveJpeg(appContext, JOURNAL_DIR_NAME, bmpCopy, "trade_${targetId}_2_entry.jpg", 92)
                 updateJournalRecord(appContext, targetId) { obj ->
                     obj.put("entryTimestamp", entryTs)
                     obj.put("entryImagePath", entryPath)
@@ -239,24 +368,25 @@ object AnalysisLogger {
     fun recordTradeJournalResult(
         context: Context,
         cleanBitmap: Bitmap,
-        isWin: Boolean
+        outcome: TradeOutcome,
+        pnlDelta: Double
     ) {
         val targetId = activeJournalTradeId
         if (targetId <= 0L) return
         val appContext = context.applicationContext
         val resultTs = System.currentTimeMillis()
-        val outcomeStr = if (isWin) "WIN" else "LOSS"
         val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
 
         executor.execute {
             try {
-                val resPath = saveFullResJpeg(appContext, bmpCopy, "trade_${targetId}_3_result.jpg")
+                val resPath = saveJpeg(appContext, JOURNAL_DIR_NAME, bmpCopy, "trade_${targetId}_3_result.jpg", 92)
                 updateJournalRecord(appContext, targetId) { obj ->
                     obj.put("resultTimestamp", resultTs)
                     obj.put("resultImagePath", resPath)
-                    obj.put("outcome", outcomeStr)
+                    obj.put("outcome", outcome.code)
+                    obj.put("pnlDelta", pnlDelta)
                 }
-                pruneJournalByOrientation(appContext)
+                pruneJournalByMarket(appContext)
             } catch (_: Exception) {
             } finally {
                 if (!bmpCopy.isRecycled) bmpCopy.recycle()
@@ -283,21 +413,21 @@ object AnalysisLogger {
         jFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
     }
 
-    private fun pruneJournalByOrientation(appContext: Context) {
+    private fun pruneJournalByMarket(appContext: Context) {
         val jFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
         if (!jFile.exists()) return
         val records = jFile.readLines().filter { it.isNotBlank() }.mapNotNull {
             try { JSONObject(it) } catch (_: Exception) { null }
         }
-        val portraitList = records.filter { it.optString("orientation") == "PORTRAIT" }
-        val landscapeList = records.filter { it.optString("orientation") == "LANDSCAPE" }
+        val otcList = records.filter { resolveMarketType(it.optString("asset"), it.optString("marketType") == "OTC") == "OTC" }
+        val regList = records.filter { resolveMarketType(it.optString("asset"), it.optString("marketType") == "OTC") == "REGULAR" }
 
         val toDelete = mutableListOf<JSONObject>()
-        if (portraitList.size > MAX_JOURNAL_PER_ORIENTATION) {
-            toDelete.addAll(portraitList.take(portraitList.size - MAX_JOURNAL_PER_ORIENTATION))
+        if (otcList.size > MAX_JOURNAL_PER_MARKET) {
+            toDelete.addAll(otcList.take(otcList.size - MAX_JOURNAL_PER_MARKET))
         }
-        if (landscapeList.size > MAX_JOURNAL_PER_ORIENTATION) {
-            toDelete.addAll(landscapeList.take(landscapeList.size - MAX_JOURNAL_PER_ORIENTATION))
+        if (regList.size > MAX_JOURNAL_PER_MARKET) {
+            toDelete.addAll(regList.take(regList.size - MAX_JOURNAL_PER_MARKET))
         }
         if (toDelete.isEmpty()) return
 
@@ -313,21 +443,26 @@ object AnalysisLogger {
         val kept = records.filter { it.optLong("tradeId", 0L) !in deleteIds }
         jFile.writeText(if (kept.isEmpty()) "" else kept.joinToString("\n") { it.toString() } + "\n")
     }
-
     fun readTradeJournal(context: Context): List<TradeJournalRecord> {
         val jFile = File(context.applicationContext.filesDir, JOURNAL_FILE_NAME)
         if (!jFile.exists()) return emptyList()
         return jFile.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
             try {
                 val o = JSONObject(line)
+                val asset = o.optString("asset", "UNKNOWN")
                 TradeJournalRecord(
                     tradeId = o.optLong("tradeId", 0L),
                     orientation = o.optString("orientation", "UNKNOWN"),
-                    asset = o.optString("asset", "UNKNOWN"),
+                    marketType = o.optString("marketType", resolveMarketType(asset)),
+                    asset = asset,
                     timeframe = o.optString("timeframe", "M1"),
                     expiry = o.optString("expiry", "1m"),
+                    expiryMode = o.optString("expiryMode", "D"),
                     direction = o.optString("direction", "NO_TRADE"),
                     score = o.optInt("score", 0),
+                    payoutPercent = o.optInt("payoutPercent", 92),
+                    tradeAmount = o.optDouble("tradeAmount", 100.0),
+                    pnlDelta = o.optDouble("pnlDelta", 0.0),
                     reasons = o.optString("reasons", ""),
                     scaleSummary = o.optString("scaleSummary", ""),
                     signalTimestamp = o.optLong("signalTimestamp", 0L),
@@ -348,7 +483,6 @@ object AnalysisLogger {
         val appContext = context.applicationContext
         executor.execute {
             try {
-                // Non-destructive reset: clears W/L audit counters while preserving Trade Journal evidence
                 val file = File(appContext.filesDir, FILE_NAME)
                 if (file.exists()) file.writeText("")
             } catch (_: Exception) {
@@ -379,14 +513,23 @@ object AnalysisLogger {
         }
     }
 
+    fun computePnlDelta(outcome: TradeOutcome, tradeAmount: Double, payoutPercent: Int): Double {
+        return when (outcome) {
+            TradeOutcome.WIN -> tradeAmount * (payoutPercent.coerceIn(10, 120) / 100.0)
+            TradeOutcome.LOSS -> -tradeAmount
+            TradeOutcome.REFUND -> 0.0
+        }
+    }
+
     fun recordDemoOutcome(
         context: Context,
-        isWin: Boolean,
+        outcome: TradeOutcome,
         assetOverride: String? = null,
-        timeframeOverride: String? = null
+        timeframeOverride: String? = null,
+        amountOverride: Double? = null,
+        payoutOverride: Int? = null
     ) {
         val appContext = context.applicationContext
-        val outcomeLabel = if (isWin) "WIN" else "LOSS"
         val currentOrientation = detectOrientationLabel(appContext)
 
         executor.execute {
@@ -395,9 +538,12 @@ object AnalysisLogger {
                 var lastAsset = assetOverride ?: "Unknown"
                 var lastTf = timeframeOverride ?: "M1"
                 var lastExpiry = "1m"
+                var lastExpiryMode = "D"
                 var lastDir = "UNKNOWN"
                 var lastScore = 0
                 var lastOrientation = currentOrientation
+                var lastAmount = amountOverride ?: 100.0
+                var lastPayout = payoutOverride ?: 92
 
                 if (file.exists()) {
                     val lastSignalLine = file.readLines()
@@ -410,22 +556,38 @@ object AnalysisLogger {
                         if (assetOverride == null) lastAsset = prevJson.optString("asset", lastAsset)
                         if (timeframeOverride == null) lastTf = prevJson.optString("timeframe", lastTf)
                         lastExpiry = prevJson.optString("expiry", lastExpiry)
+                        lastExpiryMode = prevJson.optString("expiryMode", lastExpiryMode)
                         lastDir = prevJson.optString("direction", lastDir)
                         lastScore = prevJson.optInt("score", 0)
                         lastOrientation = prevJson.optString("orientation", currentOrientation)
+                        if (amountOverride == null && prevJson.has("tradeAmount")) {
+                            lastAmount = prevJson.optDouble("tradeAmount", lastAmount)
+                        }
+                        if (payoutOverride == null && prevJson.has("payoutPercent")) {
+                            lastPayout = prevJson.optInt("payoutPercent", lastPayout)
+                        }
                     }
                 }
+
+                val marketType = resolveMarketType(lastAsset)
+                val pnlDelta = computePnlDelta(outcome, lastAmount, lastPayout)
+
                 val record = JSONObject().apply {
                     put("timestamp", System.currentTimeMillis())
                     put("type", "OUTCOME")
+                    put("marketType", marketType)
                     put("asset", lastAsset)
                     put("timeframe", lastTf)
                     put("expiry", lastExpiry)
+                    put("expiryMode", lastExpiryMode)
                     put("direction", lastDir)
                     put("score", lastScore)
-                    put("outcome", outcomeLabel)
+                    put("tradeAmount", lastAmount)
+                    put("payoutPercent", lastPayout)
+                    put("pnlDelta", pnlDelta)
+                    put("outcome", outcome.code)
                     put("orientation", lastOrientation)
-                    put("status", "DEMO_$outcomeLabel")
+                    put("status", "DEMO_${outcome.code}")
                 }
 
                 file.appendText(record.toString() + "\n")
@@ -438,14 +600,14 @@ object AnalysisLogger {
     fun getAuditSummary(context: Context): AuditSummary {
         val appContext = context.applicationContext
         val journalRecords = readTradeJournal(appContext)
-        val pCount = journalRecords.count { it.orientation == "PORTRAIT" }
-        val lCount = journalRecords.count { it.orientation == "LANDSCAPE" }
+        val otcJCount = journalRecords.count { it.marketType == "OTC" }
+        val regJCount = journalRecords.count { it.marketType == "REGULAR" }
 
         val file = File(appContext.filesDir, FILE_NAME)
         if (!file.exists() || file.readText().isBlank()) {
             return AuditSummary(
-                0, 0, 0, 0, 0.0, pCount, lCount,
-                "Demo Audit: 0 trades logged yet\nJournal: ${pCount}P / ${lCount}L saved"
+                0, 0, 0, 0, 0, 0.0, 0.0, otcJCount, regJCount,
+                "Demo Audit: 0 trades logged yet\nJournal: ${otcJCount} OTC / ${regJCount} REG saved"
             )
         }
 
@@ -454,8 +616,10 @@ object AnalysisLogger {
             var totalSignals = 0
             var wins = 0
             var losses = 0
-            val pairStats = linkedMapOf<String, IntArray>()
-            val expiryStats = linkedMapOf<String, IntArray>()
+            var refunds = 0
+            var netPnl = 0.0
+
+            val marketStats = linkedMapOf<String, DoubleArray>() // [wins, losses, refunds, netPnl]
             val modeStats = linkedMapOf<String, IntArray>()
 
             for (line in file.readLines()) {
@@ -463,80 +627,82 @@ object AnalysisLogger {
                 val obj = JSONObject(line)
                 val type = obj.optString("type", "SCAN")
                 if (type == "OUTCOME") {
-                    val isWin = obj.optString("outcome") == "WIN"
-                    val isLoss = obj.optString("outcome") == "LOSS"
-                    if (isWin) wins++ else if (isLoss) losses++
+                    val outcomeStr = obj.optString("outcome")
+                    val isWin = outcomeStr == "WIN"
+                    val isLoss = outcomeStr == "LOSS"
+                    val isRefund = outcomeStr == "REFUND"
+                    if (isWin) wins++ else if (isLoss) losses++ else if (isRefund) refunds++
 
-                    if (isWin || isLoss) {
+                    val delta = obj.optDouble("pnlDelta", 0.0)
+                    netPnl += delta
+
+                    if (isWin || isLoss || isRefund) {
                         val asset = obj.optString("asset", "Unknown")
-                        val pArr = pairStats.getOrPut(asset) { intArrayOf(0, 0) }
-                        if (isWin) pArr[0]++ else pArr[1]++
+                        val mType = obj.optString("marketType", resolveMarketType(asset))
+                        val mArr = marketStats.getOrPut(mType) { DoubleArray(4) }
+                        if (isWin) mArr[0] += 1.0 else if (isLoss) mArr[1] += 1.0 else mArr[2] += 1.0
+                        mArr[3] += delta
 
-                        val rawExp = obj.optString("expiry", "1m")
-                        val expKey = if (rawExp == "00:01:00") "1m" else if (rawExp == "00:03:00") "3m" else rawExp
-                        val eArr = expiryStats.getOrPut(expKey) { intArrayOf(0, 0) }
-                        if (isWin) eArr[0]++ else eArr[1]++
-
-                        val modeKey = obj.optString("orientation", "UNKNOWN")
-                        if (modeKey == "PORTRAIT" || modeKey == "LANDSCAPE") {
-                            val mArr = modeStats.getOrPut(modeKey) { intArrayOf(0, 0) }
-                            if (isWin) mArr[0]++ else mArr[1]++
+                        val orientKey = obj.optString("orientation", "UNKNOWN")
+                        if ((orientKey == "PORTRAIT" || orientKey == "LANDSCAPE") && (isWin || isLoss)) {
+                            val oArr = modeStats.getOrPut(orientKey) { intArrayOf(0, 0) }
+                            if (isWin) oArr[0]++ else oArr[1]++
                         }
                     }
                 } else {
                     totalScans++
                     val dir = obj.optString("direction", "NO_TRADE")
-                    if (dir == "BUY" || dir == "SELL") {
-                        totalSignals++
-                    }
+                    if (dir == "BUY" || dir == "SELL") totalSignals++
                 }
             }
 
-            val graded = wins + losses
-            val winRate = if (graded > 0) (wins * 100.0) / graded else 0.0
+            val decisive = wins + losses
+            val winRate = if (decisive > 0) (wins * 100.0) / decisive else 0.0
+            val sign = if (netPnl >= 0) "+" else "-"
 
-            val topPairs = pairStats.entries
-                .filter { it.key != "Unknown" && (it.value[0] + it.value[1]) > 0 }
-                .sortedByDescending { it.value[0] + it.value[1] }
-                .take(3)
-                .joinToString(" • ") { (pair, wl) ->
-                    val wr = (wl[0] * 100) / (wl[0] + wl[1])
-                    "$pair: $wr% (${wl[0]}W/${wl[1]}L)"
-                }
+            val marketBreakdown = marketStats.entries.joinToString("\n") { (mkt, arr) ->
+                val w = arr[0].toInt()
+                val l = arr[1].toInt()
+                val r = arr[2].toInt()
+                val p = arr[3]
+                val mWr = if (w + l > 0) (w * 100) / (w + l) else 0
+                val pSign = if (p >= 0) "+" else "-"
+                String.format(Locale.US, "• %s: %dW/%dL/%dR (%d%% WR) • %s$%.2f", mkt, w, l, r, mWr, pSign, kotlin.math.abs(p))
+            }
 
-            val expBreakdown = expiryStats.entries
+            val orientBreakdown = modeStats.entries
                 .filter { (it.value[0] + it.value[1]) > 0 }
-                .joinToString(" | ") { (exp, wl) ->
+                .joinToString(" | ") { (orient, wl) ->
                     val wr = (wl[0] * 100) / (wl[0] + wl[1])
-                    "$exp: $wr% (${wl[0]}W/${wl[1]}L)"
-                }
-
-            val modeBreakdown = modeStats.entries
-                .filter { (it.value[0] + it.value[1]) > 0 }
-                .joinToString(" | ") { (mode, wl) ->
-                    val wr = (wl[0] * 100) / (wl[0] + wl[1])
-                    "$mode: $wr% (${wl[0]}W/${wl[1]}L)"
+                    "$orient: $wr% (${wl[0]}W/${wl[1]}L)"
                 }
 
             val sb = StringBuilder()
-            sb.append(String.format(Locale.US, "Overall: %dW / %dL (%.1f%% WR) • Signals: %d", wins, losses, winRate, totalSignals))
-            sb.append("\nJournal: ${pCount}P / ${lCount}L full sets")
-            if (modeBreakdown.isNotEmpty()) sb.append("\nMode: $modeBreakdown")
-            if (expBreakdown.isNotEmpty()) sb.append("\nExpiry: $expBreakdown")
-            if (topPairs.isNotEmpty()) sb.append("\nPairs: $topPairs")
+            sb.append(
+                String.format(
+                    Locale.US,
+                    "Overall: %dW / %dL / %dR (%.1f%% WR) • Net: %s$%.2f",
+                    wins, losses, refunds, winRate, sign, kotlin.math.abs(netPnl)
+                )
+            )
+            if (marketBreakdown.isNotEmpty()) sb.append("\n$marketBreakdown")
+            sb.append("\nJournal: ${otcJCount} OTC / ${regJCount} REG sets")
+            if (orientBreakdown.isNotEmpty()) sb.append(" • $orientBreakdown")
 
             AuditSummary(
                 totalScans = totalScans,
                 totalSignals = totalSignals,
                 wins = wins,
                 losses = losses,
+                refunds = refunds,
                 winRatePercent = winRate,
-                journalCountPortrait = pCount,
-                journalCountLandscape = lCount,
+                netProfitLoss = netPnl,
+                journalCountOtc = otcJCount,
+                journalCountReg = regJCount,
                 formattedSummary = sb.toString()
             )
         } catch (e: Exception) {
-            AuditSummary(0, 0, 0, 0, 0.0, pCount, lCount, "Audit read error")
+            AuditSummary(0, 0, 0, 0, 0, 0.0, 0.0, otcJCount, regJCount, "Audit read error")
         }
     }
 
@@ -572,16 +738,22 @@ object AnalysisLogger {
                 val asset = obj.optString("asset", "?")
                 val tf = obj.optString("timeframe", "?")
                 val exp = obj.optString("expiry", "1m")
+                val expMode = obj.optString("expiryMode", "D")
                 val dir = obj.optString("direction", "NO_TRADE")
                 val score = obj.optInt("score", 0)
-                val mode = obj.optString("orientation", "").take(4)
 
                 if (type == "OUTCOME") {
                     val outcome = obj.optString("outcome", "?")
-                    "[$timeStr] $outcome • $asset ($mode $tf→$exp) $dir"
+                    val delta = obj.optDouble("pnlDelta", 0.0)
+                    val pSign = if (delta >= 0) "+" else "-"
+                    String.format(
+                        Locale.US,
+                        "[%s] %s (%s$%.2f) • %s (%s→%s [%s]) %s",
+                        timeStr, outcome, pSign, kotlin.math.abs(delta), asset, tf, exp, expMode, dir
+                    )
                 } else {
                     val ms = obj.optLong("processingMs", 0L)
-                    "[$timeStr] $asset ($mode $tf→$exp) • $dir (${score}pts, ${ms}ms)"
+                    "[$timeStr] $asset ($tf→%s [$expMode]) • $dir (${score}pts, ${ms}ms)"
                 }
             } catch (e: Exception) {
                 null
@@ -589,4 +761,3 @@ object AnalysisLogger {
         }
     }
 }
-
