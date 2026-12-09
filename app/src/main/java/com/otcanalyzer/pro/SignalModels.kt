@@ -23,12 +23,16 @@ data class CandleBar(
 
     companion object {
         fun fromReconstructed(rc: CandleColorDetector.ReconstructedCandle): CandleBar {
+            val safeOpen = rc.open.coerceAtLeast(1e-8)
+            val safeClose = rc.close.coerceAtLeast(1e-8)
+            val safeHigh = maxOf(safeOpen, safeClose, rc.high)
+            val safeLow = minOf(safeOpen, safeClose, rc.low).coerceAtLeast(1e-8)
             return CandleBar(
                 index = rc.index,
-                open = rc.open,
-                high = rc.high,
-                low = rc.low,
-                close = rc.close,
+                open = safeOpen,
+                high = safeHigh,
+                low = safeLow,
+                close = safeClose,
                 isBullish = rc.isBullish,
                 isDoji = rc.isDoji
             )
