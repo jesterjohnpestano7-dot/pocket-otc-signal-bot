@@ -47,7 +47,8 @@ object AnalysisLogger {
         val tradeAmount: Double? = null,
         val reasons: List<String> = emptyList(),
         val outcome: String = "PENDING",
-        val orientation: String = "UNKNOWN"
+        val orientation: String = "UNKNOWN",
+        val isGhost: Boolean = false
     )
 
     data class AuditSummary(
@@ -67,6 +68,7 @@ object AnalysisLogger {
         val tradeId: Long,
         val orientation: String,
         val marketType: String,
+        val isGhost: Boolean,
         val asset: String,
         val timeframe: String,
         val expiry: String,
@@ -76,6 +78,8 @@ object AnalysisLogger {
         val payoutPercent: Int,
         val tradeAmount: Double,
         val pnlDelta: Double,
+        val entryPrice: Double,
+        val exitPrice: Double,
         val reasons: String,
         val scaleSummary: String,
         val signalTimestamp: Long,
@@ -151,6 +155,7 @@ object AnalysisLogger {
                     put("timestamp", System.currentTimeMillis())
                     put("type", "SCAN")
                     put("marketType", marketType)
+                    put("isGhost", entry.isGhost)
                     put("asset", entry.asset)
                     put("timeframe", entry.timeframe)
                     put("expiry", entry.expiry)
@@ -184,7 +189,8 @@ object AnalysisLogger {
         candleSummary: String = "",
         payoutPercent: Int? = null,
         tradeAmount: Double? = null,
-        expiryModeCode: String = "D"
+        expiryModeCode: String = "D",
+        isGhost: Boolean = false
     ) {
         log(
             context = context,
@@ -204,7 +210,8 @@ object AnalysisLogger {
                 processingMs = processingMs,
                 status = if (decision.isActionable) "SIGNAL_${decision.direction.name}" else "NO_TRADE",
                 outcome = if (decision.isActionable) "PENDING" else "SKIPPED",
-                orientation = detectOrientationLabel(context)
+                orientation = detectOrientationLabel(context),
+                isGhost = isGhost
             )
         )
     }
@@ -294,15 +301,16 @@ object AnalysisLogger {
         scaleSummary: String,
         payoutPercent: Int = 92,
         tradeAmount: Double = 100.0,
-        expiryModeCode: String = "D"
-    ) {
-        if (!decision.isActionable) return
+        expiryModeCode: String = "D",
+        isGhost: Boolean = false
+    ): Long {
+        if (!decision.isActionable) return 0L
         val appContext = context.applicationContext
         val orientation = detectOrientationLabel(appContext)
         val marketType = resolveMarketType(decision.asset)
         val tradeId = System.currentTimeMillis()
         activeJournalTradeId = tradeId
-        val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        val bmpCopy = cleanBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return tradeId
 
         executor.execute {
             try {
@@ -311,6 +319,7 @@ object AnalysisLogger {
                     put("tradeId", tradeId)
                     put("orientation", orientation)
                     put("marketType", marketType)
+                    put("isGhost", isGhost)
                     put("asset", decision.asset)
                     put("timeframe", decision.timeframe)
                     put("expiry", decision.expiry)
@@ -320,6 +329,8 @@ object AnalysisLogger {
                     put("payoutPercent", payoutPercent)
                     put("tradeAmount", tradeAmount)
                     put("pnlDelta", 0.0)
+                    put("entryPrice", 0.0)
+                    put("exitPrice", 0.0)
                     put("reasons", decision.reasons.joinToString(" | "))
                     put("scaleSummary", scaleSummary)
                     put("signalTimestamp", tradeId)
@@ -338,13 +349,16 @@ object AnalysisLogger {
                 if (!bmpCopy.isRecycled) bmpCopy.recycle()
             }
         }
+        return tradeId
     }
 
     fun recordTradeJournalEntry(
         context: Context,
-        cleanBitmap: Bitmap
+        cleanBitmap: Bitmap,
+        tradeIdOverride: Long = 0L,
+        entryPrice: Double = 0.0
     ) {
-        val targetId = activeJournalTradeId
+        val targetId = if (tradeIdOverride > 0L) tradeIdOverride else activeJournalTradeId
         if (targetId <= 0L) return
         val appContext = context.applicationContext
         val entryTs = System.currentTimeMillis()
@@ -356,6 +370,7 @@ object AnalysisLogger {
                 updateJournalRecord(appContext, targetId) { obj ->
                     obj.put("entryTimestamp", entryTs)
                     obj.put("entryImagePath", entryPath)
+                    if (entryPrice > 0.0) obj.put("entryPrice", entryPrice)
                     obj.put("outcome", "OPEN")
                 }
             } catch (_: Exception) {
@@ -369,9 +384,11 @@ object AnalysisLogger {
         context: Context,
         cleanBitmap: Bitmap,
         outcome: TradeOutcome,
-        pnlDelta: Double
+        pnlDelta: Double,
+        tradeIdOverride: Long = 0L,
+        exitPrice: Double = 0.0
     ) {
-        val targetId = activeJournalTradeId
+        val targetId = if (tradeIdOverride > 0L) tradeIdOverride else activeJournalTradeId
         if (targetId <= 0L) return
         val appContext = context.applicationContext
         val resultTs = System.currentTimeMillis()
@@ -383,6 +400,7 @@ object AnalysisLogger {
                 updateJournalRecord(appContext, targetId) { obj ->
                     obj.put("resultTimestamp", resultTs)
                     obj.put("resultImagePath", resPath)
+                    if (exitPrice > 0.0) obj.put("exitPrice", exitPrice)
                     obj.put("outcome", outcome.code)
                     obj.put("pnlDelta", pnlDelta)
                 }
@@ -393,7 +411,6 @@ object AnalysisLogger {
             }
         }
     }
-
     private fun updateJournalRecord(
         appContext: Context,
         tradeId: Long,
@@ -443,6 +460,7 @@ object AnalysisLogger {
         val kept = records.filter { it.optLong("tradeId", 0L) !in deleteIds }
         jFile.writeText(if (kept.isEmpty()) "" else kept.joinToString("\n") { it.toString() } + "\n")
     }
+
     fun readTradeJournal(context: Context): List<TradeJournalRecord> {
         val jFile = File(context.applicationContext.filesDir, JOURNAL_FILE_NAME)
         if (!jFile.exists()) return emptyList()
@@ -454,6 +472,7 @@ object AnalysisLogger {
                     tradeId = o.optLong("tradeId", 0L),
                     orientation = o.optString("orientation", "UNKNOWN"),
                     marketType = o.optString("marketType", resolveMarketType(asset)),
+                    isGhost = o.optBoolean("isGhost", false),
                     asset = asset,
                     timeframe = o.optString("timeframe", "M1"),
                     expiry = o.optString("expiry", "1m"),
@@ -463,6 +482,8 @@ object AnalysisLogger {
                     payoutPercent = o.optInt("payoutPercent", 92),
                     tradeAmount = o.optDouble("tradeAmount", 100.0),
                     pnlDelta = o.optDouble("pnlDelta", 0.0),
+                    entryPrice = o.optDouble("entryPrice", 0.0),
+                    exitPrice = o.optDouble("exitPrice", 0.0),
                     reasons = o.optString("reasons", ""),
                     scaleSummary = o.optString("scaleSummary", ""),
                     signalTimestamp = o.optLong("signalTimestamp", 0L),
@@ -490,29 +511,21 @@ object AnalysisLogger {
         }
     }
 
-    fun buildExportFile(context: Context): File? {
-        return try {
-            val appContext = context.applicationContext
-            val outFile = File(appContext.cacheDir, "otc_analyzer_audit_export.txt")
-            val summary = getAuditSummary(appContext).formattedSummary
-            val historyFile = File(appContext.filesDir, FILE_NAME)
-            val journalFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
+    fun buildExportText(context: Context): String {
+        val appContext = context.applicationContext
+        val summary = getAuditSummary(appContext).formattedSummary
+        val historyFile = File(appContext.filesDir, FILE_NAME)
+        val journalFile = File(appContext.filesDir, JOURNAL_FILE_NAME)
 
-            val sb = StringBuilder()
-            sb.append("=== OTC ANALYZER PRO AUDIT EXPORT ===\n")
-            sb.append(summary).append("\n\n")
-            sb.append("=== TRADE JOURNAL METADATA ===\n")
-            if (journalFile.exists()) sb.append(journalFile.readText()).append("\n")
-            sb.append("=== SCAN & OUTCOME HISTORY ===\n")
-            if (historyFile.exists()) sb.append(historyFile.readText()).append("\n")
-
-            outFile.writeText(sb.toString())
-            outFile
-        } catch (_: Exception) {
-            null
-        }
+        val sb = StringBuilder()
+        sb.append("=== OTC ANALYZER PRO AUDIT EXPORT ===\n")
+        sb.append(summary).append("\n\n")
+        sb.append("=== TRADE JOURNAL METADATA ===\n")
+        if (journalFile.exists()) sb.append(journalFile.readText()).append("\n")
+        sb.append("=== SCAN & OUTCOME HISTORY ===\n")
+        if (historyFile.exists()) sb.append(historyFile.readText()).append("\n")
+        return sb.toString()
     }
-
     fun computePnlDelta(outcome: TradeOutcome, tradeAmount: Double, payoutPercent: Int): Double {
         return when (outcome) {
             TradeOutcome.WIN -> tradeAmount * (payoutPercent.coerceIn(10, 120) / 100.0)
@@ -527,7 +540,8 @@ object AnalysisLogger {
         assetOverride: String? = null,
         timeframeOverride: String? = null,
         amountOverride: Double? = null,
-        payoutOverride: Int? = null
+        payoutOverride: Int? = null,
+        isGhost: Boolean = false
     ) {
         val appContext = context.applicationContext
         val currentOrientation = detectOrientationLabel(appContext)
@@ -576,6 +590,7 @@ object AnalysisLogger {
                     put("timestamp", System.currentTimeMillis())
                     put("type", "OUTCOME")
                     put("marketType", marketType)
+                    put("isGhost", isGhost)
                     put("asset", lastAsset)
                     put("timeframe", lastTf)
                     put("expiry", lastExpiry)
@@ -587,7 +602,7 @@ object AnalysisLogger {
                     put("pnlDelta", pnlDelta)
                     put("outcome", outcome.code)
                     put("orientation", lastOrientation)
-                    put("status", "DEMO_${outcome.code}")
+                    put("status", if (isGhost) "GHOST_${outcome.code}" else "DEMO_${outcome.code}")
                 }
 
                 file.appendText(record.toString() + "\n")
@@ -596,7 +611,6 @@ object AnalysisLogger {
             }
         }
     }
-
     fun getAuditSummary(context: Context): AuditSummary {
         val appContext = context.applicationContext
         val journalRecords = readTradeJournal(appContext)
@@ -617,9 +631,10 @@ object AnalysisLogger {
             var wins = 0
             var losses = 0
             var refunds = 0
+            var ghostCount = 0
             var netPnl = 0.0
 
-            val marketStats = linkedMapOf<String, DoubleArray>() // [wins, losses, refunds, netPnl]
+            val marketStats = linkedMapOf<String, DoubleArray>()
             val modeStats = linkedMapOf<String, IntArray>()
 
             for (line in file.readLines()) {
@@ -632,6 +647,7 @@ object AnalysisLogger {
                     val isLoss = outcomeStr == "LOSS"
                     val isRefund = outcomeStr == "REFUND"
                     if (isWin) wins++ else if (isLoss) losses++ else if (isRefund) refunds++
+                    if (obj.optBoolean("isGhost", false)) ghostCount++
 
                     val delta = obj.optDouble("pnlDelta", 0.0)
                     netPnl += delta
@@ -681,8 +697,8 @@ object AnalysisLogger {
             sb.append(
                 String.format(
                     Locale.US,
-                    "Overall: %dW / %dL / %dR (%.1f%% WR) • Net: %s$%.2f",
-                    wins, losses, refunds, winRate, sign, kotlin.math.abs(netPnl)
+                    "Overall: %dW / %dL / %dR (%.1f%% WR) • Net: %s$%.2f (Ghost: %d)",
+                    wins, losses, refunds, winRate, sign, kotlin.math.abs(netPnl), ghostCount
                 )
             )
             if (marketBreakdown.isNotEmpty()) sb.append("\n$marketBreakdown")
@@ -741,6 +757,7 @@ object AnalysisLogger {
                 val expMode = obj.optString("expiryMode", "D")
                 val dir = obj.optString("direction", "NO_TRADE")
                 val score = obj.optInt("score", 0)
+                val ghostTag = if (obj.optBoolean("isGhost", false)) "[GHOST] " else ""
 
                 if (type == "OUTCOME") {
                     val outcome = obj.optString("outcome", "?")
@@ -748,12 +765,12 @@ object AnalysisLogger {
                     val pSign = if (delta >= 0) "+" else "-"
                     String.format(
                         Locale.US,
-                        "[%s] %s (%s$%.2f) • %s (%s→%s [%s]) %s",
-                        timeStr, outcome, pSign, kotlin.math.abs(delta), asset, tf, exp, expMode, dir
+                        "[%s] %s%s (%s$%.2f) • %s (%s→%s [%s]) %s",
+                        timeStr, ghostTag, outcome, pSign, kotlin.math.abs(delta), asset, tf, exp, expMode, dir
                     )
                 } else {
                     val ms = obj.optLong("processingMs", 0L)
-                    "[$timeStr] $asset ($tf→%s [$expMode]) • $dir (${score}pts, ${ms}ms)"
+                    "[$timeStr] $ghostTag$asset ($tf→$exp [$expMode]) • $dir (${score}pts, ${ms}ms)"
                 }
             } catch (e: Exception) {
                 null
