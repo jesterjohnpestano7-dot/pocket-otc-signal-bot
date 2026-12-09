@@ -283,8 +283,7 @@ class ChartCaptureService : Service() {
         val regionResult = ChartRegionDetector.analyze(bitmap, ocrResult.labels)
         val candleResult = CandleColorDetector.reconstructCandles(bitmap, regionResult, ruler)
         val lastBar = candleResult.candles.lastOrNull()
-        if (lastBar != null && lastBar.close > 0.0) return lastBar.close
-        return scaleResult.liveEdge?.livePrice
+        return if (lastBar != null && lastBar.close > 0.0) lastBar.close else null
     }
 
     private fun scheduleGhostTrade(session: GhostTradeSession, delaySeconds: Int) {
