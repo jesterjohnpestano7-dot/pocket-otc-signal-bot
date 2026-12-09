@@ -5,11 +5,32 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+enum class ExpiryMode(val code: String, val label: String) {
+    DYNAMIC("D", "Dynamic (Bot Suggests)"),
+    FIXED("F", "Fixed (User Selected)"),
+    ADAPTIVE("A", "Adaptive (Screen Time)");
+
+    fun next(): ExpiryMode = when (this) {
+        DYNAMIC -> FIXED
+        FIXED -> ADAPTIVE
+        ADAPTIVE -> DYNAMIC
+    }
+
+    companion object {
+        fun fromCode(code: String?): ExpiryMode = when (code?.uppercase()) {
+            "F" -> FIXED
+            "A" -> ADAPTIVE
+            else -> DYNAMIC
+        }
+    }
+}
+
 object SignalEngine {
 
     private const val MIN_CANDLES = 18
     private const val PREFERRED_EMA50_CANDLES = 35
-    private const val MIN_CONFLUENCE_SCORE = 52
+    private const val STANDARD_MIN_SCORE = 52
+    private const val HIGH_CONF_MIN_SCORE = 68
     private const val MIN_DIRECTION_MARGIN = 16
     private const val MIN_RECOMMENDED_PAYOUT = 80
 
@@ -18,15 +39,24 @@ object SignalEngine {
         metadata: PriceAxisOCR.ChartMetadata? = null,
         isLiveEdge: Boolean = true,
         isCleanChart: Boolean = true,
-        isAutoTrigger: Boolean = false
+        isAutoTrigger: Boolean = false,
+        expiryMode: ExpiryMode = ExpiryMode.DYNAMIC,
+        fixedExpiryOverride: String? = null,
+        highConfidenceOnly: Boolean = false
     ): SignalDecision {
         val assetLabel = buildAssetLabel(metadata)
         val tfLabel = metadata?.timeframe ?: "M1"
         val tfSec = (metadata?.timeframeSeconds ?: 60).coerceAtLeast(5)
-        val fallbackExpiry = formatExpirySeconds(tfSec)
+        val fallbackExpiry = resolveFinalExpiry(
+            dynamicExpiry = formatExpirySeconds(tfSec),
+            expiryMode = expiryMode,
+            fixedExpiryOverride = fixedExpiryOverride,
+            screenExpirySeconds = metadata?.expirySeconds,
+            tfSec = tfSec
+        )
         val calTag = if (metadata?.priceScale != null) "PRICE" else "SHAPE"
+        val minRequiredScore = if (highConfidenceOnly) HIGH_CONF_MIN_SCORE else STANDARD_MIN_SCORE
 
-        // Rule 1: Minimum Candle History Gatekeeper
         if (candles.size < MIN_CANDLES) {
             return blocked(
                 assetLabel, tfLabel, fallbackExpiry,
@@ -34,7 +64,6 @@ object SignalEngine {
             )
         }
 
-        // OHLC Geometry Sanity Validation before indicator math
         if (!hasValidOhlcGeometry(candles)) {
             return blocked(
                 assetLabel, tfLabel, fallbackExpiry,
@@ -42,7 +71,6 @@ object SignalEngine {
             )
         }
 
-        // Rule 2: Live-Edge & Clean-Canvas Gatekeeper
         if (!isLiveEdge) {
             return blocked(assetLabel, tfLabel, fallbackExpiry, "Not at live chart edge [$calTag]")
         }
@@ -50,7 +78,6 @@ object SignalEngine {
             return blocked(assetLabel, tfLabel, fallbackExpiry, "Overlays blocking candles [$calTag]")
         }
 
-        // Closing-Candle Rollover Guard: if AUTO caught a tiny 1-2s newborn tick after reset, use completed bar
         val cdSec = metadata?.countdownSeconds
         val effectiveCandles = if (
             isAutoTrigger &&
@@ -70,8 +97,6 @@ object SignalEngine {
         val curr = effectiveCandles.last()
         val prev = effectiveCandles[effectiveCandles.size - 2]
         val prev2 = effectiveCandles[effectiveCandles.size - 3]
-
-        // Rule 3: Volatility Spike Gatekeeper (> 2.5x ATR14)
         if (snap.atr14 > 0.0 && curr.totalRange > snap.atr14 * 2.5) {
             return blocked(
                 assetLabel, tfLabel, fallbackExpiry,
@@ -80,7 +105,6 @@ object SignalEngine {
             )
         }
 
-        // Rule 4: Bollinger Squeeze / Choppy Doji Range Gatekeeper
         if (snap.atr14 <= 0.0 || snap.bbWidthPercent < 0.008) {
             return blocked(assetLabel, tfLabel, fallbackExpiry, "Flat market / BB squeeze [$calTag]", snap)
         }
@@ -90,7 +114,6 @@ object SignalEngine {
             return blocked(assetLabel, tfLabel, fallbackExpiry, "Choppy doji range • Wait [$calTag]", snap)
         }
 
-        // Evaluate Rules 6–15 Confluence for BUY and SELL
         val buyEval = scoreBuySide(effectiveCandles, curr, prev, prev2, snap, tfSec)
         val sellEval = scoreSellSide(effectiveCandles, curr, prev, prev2, snap, tfSec)
 
@@ -105,15 +128,24 @@ object SignalEngine {
             candidateReasons.add("Short EMA50 (${effectiveCandles.size} bars, -5)")
         }
 
-        // Separate execution-quality payout check (never alters 0–100 technical score)
         val payoutPct = metadata?.payoutPercent
         if (payoutPct != null && payoutPct < MIN_RECOMMENDED_PAYOUT) {
             candidateReasons.add("⚠️ Low payout ${payoutPct}% (<80%)")
         }
 
-        val recommendedExpiry = if (isBuyLead) buyEval.recommendedExpiry else sellEval.recommendedExpiry
+        val dynamicExpiry = if (isBuyLead) buyEval.recommendedExpiry else sellEval.recommendedExpiry
+        val recommendedExpiry = resolveFinalExpiry(
+            dynamicExpiry = dynamicExpiry,
+            expiryMode = expiryMode,
+            fixedExpiryOverride = fixedExpiryOverride,
+            screenExpirySeconds = metadata?.expirySeconds,
+            tfSec = tfSec
+        )
 
-        // Strict Last-Candle Color & EMA 20 Price-Position Lock
+        if (expiryMode == ExpiryMode.ADAPTIVE && metadata?.expirySeconds == null) {
+            candidateReasons.add("Adaptive fallback: $recommendedExpiry (screen Time unreadable)")
+        }
+
         if (candidateDir == TradeDirection.BUY) {
             if (!curr.isBullish) {
                 return blocked(assetLabel, tfLabel, recommendedExpiry, "Wait: latest candle is red [$calTag]", snap)
@@ -130,7 +162,6 @@ object SignalEngine {
             }
         }
 
-        // Rule 5: 4th-Touch S/R Breakout Trap Gatekeeper
         val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
         if (candidateDir == TradeDirection.BUY) {
             val sup = snap.nearestSupport
@@ -144,10 +175,15 @@ object SignalEngine {
             }
         }
 
-        // Final Confluence Threshold Check (displays full auditable math breakdown)
-        if (topScore < MIN_CONFLUENCE_SCORE || margin < MIN_DIRECTION_MARGIN) {
-            val headerLine = "Score $topScore/100 (B:${buyEval.score} S:${sellEval.score}) [$calTag]"
+        if (topScore < minRequiredScore || margin < MIN_DIRECTION_MARGIN) {
+            val modeTag = if (highConfidenceOnly) "HC>=68" else "STD>=52"
+            val headerLine = "Score $topScore/100 ($modeTag • B:${buyEval.score} S:${sellEval.score}) [$calTag]"
             val summary = listOf(headerLine) + candidateReasons
+            val blockMsg = if (highConfidenceOnly && topScore in STANDARD_MIN_SCORE until HIGH_CONF_MIN_SCORE) {
+                "Below High-Conf 68pts ($topScore/100)"
+            } else {
+                "Low confluence ($topScore/100, margin $margin)"
+            }
             return SignalDecision(
                 direction = TradeDirection.NO_TRADE,
                 score = topScore,
@@ -156,13 +192,13 @@ object SignalEngine {
                 timeframe = tfLabel,
                 expiry = recommendedExpiry,
                 gatekeeperPassed = true,
-                blockedReason = "Low confluence ($topScore/100, margin $margin)",
+                blockedReason = blockMsg,
                 reasons = summary,
                 indicators = snap
             )
         }
 
-        candidateReasons.add("Cal: $calTag (${effectiveCandles.size} bars)")
+        candidateReasons.add("Mode: [${expiryMode.code}] $recommendedExpiry | $calTag (${effectiveCandles.size} bars)")
         return SignalDecision(
             direction = candidateDir,
             score = topScore,
@@ -174,6 +210,42 @@ object SignalEngine {
             reasons = candidateReasons,
             indicators = snap
         )
+    }
+
+    private fun resolveFinalExpiry(
+        dynamicExpiry: String,
+        expiryMode: ExpiryMode,
+        fixedExpiryOverride: String?,
+        screenExpirySeconds: Int?,
+        tfSec: Int
+    ): String {
+        return when (expiryMode) {
+            ExpiryMode.DYNAMIC -> dynamicExpiry
+            ExpiryMode.FIXED -> normalizeExpiryLabel(fixedExpiryOverride) ?: formatExpirySeconds(tfSec)
+            ExpiryMode.ADAPTIVE -> {
+                if (screenExpirySeconds != null && screenExpirySeconds in 3..14400) {
+                    formatExpirySeconds(screenExpirySeconds)
+                } else {
+                    dynamicExpiry
+                }
+            }
+        }
+    }
+
+    private fun normalizeExpiryLabel(raw: String?): String? {
+        val clean = raw?.trim() ?: return null
+        if (clean.isEmpty()) return null
+        if (clean.contains(":")) {
+            val parts = clean.split(":")
+            if (parts.size == 3) {
+                val h = parts[0].toIntOrNull() ?: 0
+                val m = parts[1].toIntOrNull() ?: 0
+                val s = parts[2].toIntOrNull() ?: 0
+                val total = h * 3600 + m * 60 + s
+                if (total in 3..14400) return formatExpirySeconds(total)
+            }
+        }
+        return clean
     }
 
     private fun hasValidOhlcGeometry(candles: List<CandleBar>): Boolean {
@@ -203,7 +275,6 @@ object SignalEngine {
         val reasons = mutableListOf<String>()
         val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
 
-        // Rule 6: EMA 20 > EMA 50 Bullish Trend + Rising EMA20 Slope (+24 pts)
         val isBullishTrend = snap.ema20 > snap.ema50
         if (isBullishTrend && snap.ema20 > snap.prevEma20) {
             score += 24
@@ -213,7 +284,6 @@ object SignalEngine {
             reasons.add("Above rising EMA 50 (+16)")
         }
 
-        // Rule 7: Confirmed EMA 20 Bounce OR Trend Continuation (+18 pts)
         val touchedEma20 = curr.low <= snap.ema20 + srZone * 0.5 || prev.low <= snap.ema20 + srZone * 0.4
         if (touchedEma20 && curr.close > snap.ema20 && curr.isBullish) {
             score += 18
@@ -224,7 +294,6 @@ object SignalEngine {
             reasons.add("Bullish continuation (+14)")
         }
 
-        // Rule 8: RSI 14 Oversold Hook or Healthy Trend Zone 45..71 (+20 pts)
         if (snap.rsi14 <= 38.0 && snap.rsi14 > snap.prevRsi14) {
             score += 20
             isSharpReversal = true
@@ -237,14 +306,12 @@ object SignalEngine {
             reasons.add("RSI overbought ${snap.rsi14.toInt()} (-22)")
         }
 
-        // Rule 9: Bollinger Lower Band Touch & Re-Entry (+20 pts)
         if ((curr.low <= snap.bbLower || prev.low <= snap.bbLower) && curr.close > snap.bbLower && curr.isBullish) {
             score += 20
             isSharpReversal = true
             reasons.add("BB lower rejection (+20)")
         }
 
-        // Rule 10: Support Bounce (2–3 Touches) + Bullish Price Action (+16 to +18 pts)
         val sup = snap.nearestSupport
         if (sup != null && sup.touchCount in 2..3 && abs(curr.low - sup.price) <= srZone) {
             score += 16
@@ -322,7 +389,6 @@ object SignalEngine {
         val reasons = mutableListOf<String>()
         val srZone = max(snap.atr14 * 0.45, snap.lastClose * 0.0002)
 
-        // Rule 11: EMA 20 < EMA 50 Bearish Trend + Falling EMA20 Slope (+24 pts)
         val isBearishTrend = snap.ema20 < snap.ema50
         if (isBearishTrend && snap.ema20 < snap.prevEma20) {
             score += 24
@@ -332,7 +398,6 @@ object SignalEngine {
             reasons.add("Below falling EMA 50 (+16)")
         }
 
-        // Rule 12: Confirmed EMA 20 Rejection OR Trend Continuation (+18 pts)
         val touchedEma20 = curr.high >= snap.ema20 - srZone * 0.5 || prev.high >= snap.ema20 - srZone * 0.4
         if (touchedEma20 && curr.close < snap.ema20 && !curr.isBullish) {
             score += 18
@@ -343,7 +408,6 @@ object SignalEngine {
             reasons.add("Bearish continuation (+14)")
         }
 
-        // Rule 13: RSI 14 Overbought Hook or Healthy Bearish Zone 29..55 (+20 pts)
         if (snap.rsi14 >= 62.0 && snap.rsi14 < snap.prevRsi14) {
             score += 20
             isSharpReversal = true
@@ -356,14 +420,12 @@ object SignalEngine {
             reasons.add("RSI oversold ${snap.rsi14.toInt()} (-22)")
         }
 
-        // Rule 14: Bollinger Upper Band Touch & Re-Entry (+20 pts)
         if ((curr.high >= snap.bbUpper || prev.high >= snap.bbUpper) && curr.close < snap.bbUpper && !curr.isBullish) {
             score += 20
             isSharpReversal = true
             reasons.add("BB upper rejection (+20)")
         }
 
-        // Rule 15: Resistance Rejection (2–3 Touches) + Bearish Price Action (+16 to +18 pts)
         val res = snap.nearestResistance
         if (res != null && res.touchCount in 2..3 && abs(curr.high - res.price) <= srZone) {
             score += 16
