@@ -78,6 +78,7 @@ object FloatingAnalyzerOverlay {
     private var currentSignalSummary = "NO TRADE"
     private var currentPairLabel = "OTC PAIR"
     private var currentExpiryLabel = "1m"
+    private var lastNoTradeSignature = ""
     private var isCurrentSignalActionable = false
 
     private var hasActiveSignalForEntry = false
@@ -1070,6 +1071,7 @@ object FloatingAnalyzerOverlay {
 
             when (action) {
                 "BUY" -> {
+                    lastNoTradeSignature = ""
                     if (guardWarning != null) {
                         isCurrentSignalActionable = false
                         setSignalBanner(guardWarning, Color.rgb(180, 83, 9))
@@ -1087,6 +1089,7 @@ object FloatingAnalyzerOverlay {
                     }
                 }
                 "SELL" -> {
+                    lastNoTradeSignature = ""
                     if (guardWarning != null) {
                         isCurrentSignalActionable = false
                         setSignalBanner(guardWarning, Color.rgb(180, 83, 9))
@@ -1102,6 +1105,20 @@ object FloatingAnalyzerOverlay {
                         ctx?.let { triggerSignalFeedback(it, "SELL", pair, expiry, score) }
                         mainHandler.post(entryCountdownRunnable)
                     }
+                }
+                else -> {
+                    isCurrentSignalActionable = false
+                    val shortBlock = reasons.firstOrNull() ?: "WAIT"
+                    val sigKey = "$pair|$shortBlock"
+                    if (sigKey != lastNoTradeSignature) {
+                        lastNoTradeSignature = sigKey
+                        appendHistory("$pair • NO TRADE ($shortBlock)")
+                    }
+                    setSignalBanner(
+                        text = guardWarning ?: "NO TRADE • $shortBlock",
+                        bgColor = if (guardWarning != null) Color.rgb(180, 83, 9) else Color.rgb(51, 65, 85)
+                    )
+                }
                 }
                 else -> {
                     isCurrentSignalActionable = false
