@@ -68,6 +68,8 @@ class ChartCaptureService : Service() {
     private var lastKnownPair = "OTC PAIR"
     private var lastKnownTimeframe = "M1"
     private var lastKnownExpiry = "1m"
+    private var lastKnownPayout = 92
+    private var lastKnownAmount = 100.0
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
@@ -80,7 +82,8 @@ class ChartCaptureService : Service() {
         private const val CHANNEL_ID = "chart_capture"
         private const val NOTIFICATION_ID = 1001
         private const val GEAR1_MID_CANDLE_MS = 2000L
-        private const val GEAR1_FINAL_WINDOW_MS = 800L
+        private const val GEAR1_APPROACH_MS = 800L
+        private const val GEAR1_FINAL_5S_MS = 350L
         private const val APP_SWITCH_SETTLE_MS = 2500L
     }
     override fun onStartCommand(
@@ -92,6 +95,9 @@ class ChartCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+        lastKnownAmount = prefs.getFloat("default_trade_amount", 100f).toDouble().coerceAtLeast(1.0)
 
         intent.getStringExtra(EXTRA_DEFAULT_TIMEFRAME)?.takeIf { it.isNotBlank() }?.let {
             lastKnownTimeframe = it
@@ -151,6 +157,10 @@ class ChartCaptureService : Service() {
                 )
             }
 
+            FloatingAnalyzerOverlay.setExpiryModeChangedAction { mode ->
+                updateNotification("Expiry mode: [${mode.code}] ${mode.label}")
+            }
+
             FloatingAnalyzerOverlay.setEntryConfirmedAction { expiryDurationMs ->
                 tradeLockedUntilElapsedMs = SystemClock.elapsedRealtime() + expiryDurationMs
                 updateNotification("Trade active • AUTO paused until expiry")
@@ -164,15 +174,18 @@ class ChartCaptureService : Service() {
                 updateNotification("Trade closed • AUTO resumed")
             }
 
-            FloatingAnalyzerOverlay.setDemoOutcomeAction { isWin ->
+            FloatingAnalyzerOverlay.setTradeOutcomeAction { outcome ->
+                val pnlDelta = AnalysisLogger.computePnlDelta(outcome, lastKnownAmount, lastKnownPayout)
                 AnalysisLogger.recordDemoOutcome(
                     context = this,
-                    isWin = isWin,
+                    outcome = outcome,
                     assetOverride = lastKnownPair,
-                    timeframeOverride = lastKnownTimeframe
+                    timeframeOverride = lastKnownTimeframe,
+                    amountOverride = lastKnownAmount,
+                    payoutOverride = lastKnownPayout
                 )
                 captureSilentJournalFrame { cleanBmp ->
-                    AnalysisLogger.recordTradeJournalResult(this, cleanBmp, isWin)
+                    AnalysisLogger.recordTradeJournalResult(this, cleanBmp, outcome, pnlDelta)
                 }
             }
 
@@ -367,15 +380,13 @@ class ChartCaptureService : Service() {
 
             if (!isManual) {
                 if (!isAuto) return
-
-                // Skip bitmap allocation completely while trade-locked or in cooldown (saves ~70% heat/battery)
                 if (tradeLockedUntilElapsedMs > nowElapsed) return
                 if (lastActionableSignalElapsedMs > 0L && (nowElapsed - lastActionableSignalElapsedMs) < autoCooldownMs) return
 
-                val adaptiveInterval = if (lastCountdownSeconds in 1..12) {
-                    GEAR1_FINAL_WINDOW_MS
-                } else {
-                    GEAR1_MID_CANDLE_MS
+                val adaptiveInterval = when {
+                    lastCountdownSeconds in 1..5 -> GEAR1_FINAL_5S_MS
+                    lastCountdownSeconds in 6..12 -> GEAR1_APPROACH_MS
+                    else -> GEAR1_MID_CANDLE_MS
                 }
                 if (nowElapsed - lastGear1WatchdogElapsedMs < adaptiveInterval) {
                     return
@@ -442,6 +453,8 @@ class ChartCaptureService : Service() {
             }
             if (meta.timeframe != null) lastKnownTimeframe = meta.timeframe
             if (meta.expiry != null) lastKnownExpiry = meta.expiry
+            if (meta.payoutPercent != null) lastKnownPayout = meta.payoutPercent
+            if (meta.tradeAmount != null) lastKnownAmount = meta.tradeAmount
 
             if (countdownSec == null) {
                 lastCountdownSeconds = -1
@@ -469,8 +482,8 @@ class ChartCaptureService : Service() {
             val inPerCandleLockout = lastAutoGear2SuccessElapsedMs > 0L &&
                 (nowElapsed - lastAutoGear2SuccessElapsedMs) < minCandleLockoutMs
 
-            // Widened <= 4s closing-candle trigger window (M1+) so no closing bar is ever missed
-            val triggerThreshold = if (tfSec < 60) 2 else 4
+            // Precision closing-candle trigger: <= 1s (00:01 or 00:00) so candle body/wick is 99-100% locked
+            val triggerThreshold = 1
             val alreadyTriggeredThisCandle = (candleEpochId == lastTriggeredEpochId)
 
             if (countdownSec <= triggerThreshold &&
@@ -524,7 +537,6 @@ class ChartCaptureService : Service() {
                     else -> null
                 }
 
-                // Use Gear 1's fresh confirmed pair if Gear 2 full-frame OCR briefly blurred the header
                 val liveDetectedPair = ocrDetectedPair ?: if (!isManualTrigger) gear1ConfirmedPair else null
 
                 if (liveDetectedPair == null) {
@@ -560,6 +572,16 @@ class ChartCaptureService : Service() {
                     return@analyze
                 }
 
+                val prefs = getSharedPreferences("otc_pro_prefs", Context.MODE_PRIVATE)
+                val highConfOnly = prefs.getBoolean("high_confidence_only", false)
+                val activeExpiryMode = FloatingAnalyzerOverlay.getActiveExpiryMode()
+                val fallbackAmount = prefs.getFloat("default_trade_amount", 100f).toDouble().coerceAtLeast(1.0)
+
+                val resolvedAmount = meta.tradeAmount ?: fallbackAmount
+                val resolvedPayout = meta.payoutPercent ?: lastKnownPayout
+                lastKnownAmount = resolvedAmount
+                lastKnownPayout = resolvedPayout
+
                 val tf = meta.timeframe ?: lastKnownTimeframe
                 val cd = meta.countdown ?: "00:00"
                 lastKnownPair = liveDetectedPair
@@ -574,8 +596,6 @@ class ChartCaptureService : Service() {
                     ruler = scaleResult.ruler
                 )
 
-                saveVisionDebugSnapshot(fullBitmap, ocrResult.labels, regionResult, candleResult.candles)
-
                 val candleBars = candleResult.candles.map { CandleBar.fromReconstructed(it) }
                 val isLiveEdge = isManualTrigger || (scaleResult.liveEdge?.isAtLiveEdge == true)
 
@@ -584,11 +604,26 @@ class ChartCaptureService : Service() {
                     metadata = meta,
                     isLiveEdge = isLiveEdge,
                     isCleanChart = regionResult.isCleanChart,
-                    isAutoTrigger = !isManualTrigger
+                    isAutoTrigger = !isManualTrigger,
+                    expiryMode = activeExpiryMode,
+                    fixedExpiryOverride = lastKnownExpiry,
+                    highConfidenceOnly = highConfOnly
+                )
+
+                saveVisionDebugSnapshot(
+                    source = fullBitmap,
+                    labels = ocrResult.labels,
+                    region = regionResult,
+                    candles = candleResult.candles,
+                    decision = decision,
+                    isManualTrigger = isManualTrigger,
+                    scaleSummary = scaleResult.message
                 )
 
                 val recommendedExp = decision.expiry
-                lastKnownExpiry = recommendedExp
+                if (activeExpiryMode != ExpiryMode.FIXED) {
+                    lastKnownExpiry = recommendedExp
+                }
                 val nowDoneElapsed = SystemClock.elapsedRealtime()
                 val elapsedMs = nowDoneElapsed - analysisStartElapsed
 
@@ -602,7 +637,10 @@ class ChartCaptureService : Service() {
                         context = this,
                         cleanBitmap = fullBitmap,
                         decision = decision,
-                        scaleSummary = scaleResult.message
+                        scaleSummary = scaleResult.message,
+                        payoutPercent = resolvedPayout,
+                        tradeAmount = resolvedAmount,
+                        expiryModeCode = activeExpiryMode.code
                     )
                 }
 
@@ -622,11 +660,13 @@ class ChartCaptureService : Service() {
                     processingMs = elapsedMs,
                     scaleSummary = scaleResult.message,
                     candleSummary = candleResult.message,
-                    payoutPercent = meta.payoutPercent
+                    payoutPercent = resolvedPayout,
+                    tradeAmount = resolvedAmount,
+                    expiryModeCode = activeExpiryMode.code
                 )
 
                 val notifText = if (decision.isActionable) {
-                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($liveDetectedPair $tf→$recommendedExp) [${elapsedMs}ms]"
+                    "SIGNAL: ${decision.direction.name} ${decision.score}pts ($liveDetectedPair $tf→$recommendedExp [${activeExpiryMode.code}]) [${elapsedMs}ms]"
                 } else {
                     "NO TRADE ($liveDetectedPair $tf): ${decision.blockedReason ?: "No setup"} [${elapsedMs}ms]"
                 }
@@ -643,7 +683,10 @@ class ChartCaptureService : Service() {
         source: Bitmap,
         labels: List<PriceAxisOCR.PriceLabel>,
         region: ChartRegionDetector.ChartRegion,
-        candles: List<CandleColorDetector.ReconstructedCandle>
+        candles: List<CandleColorDetector.ReconstructedCandle>,
+        decision: SignalDecision,
+        isManualTrigger: Boolean,
+        scaleSummary: String
     ) {
         try {
             val debugBmp = source.copy(Bitmap.Config.ARGB_8888, true) ?: return
@@ -692,6 +735,15 @@ class ChartCaptureService : Service() {
             FileOutputStream(outFile).use { fos ->
                 debugBmp.compress(Bitmap.CompressFormat.PNG, 85, fos)
             }
+
+            AnalysisLogger.saveVisionHistoryFrame(
+                context = this,
+                debugBitmap = debugBmp,
+                decision = decision,
+                isManualTrigger = isManualTrigger,
+                scaleSummary = scaleSummary
+            )
+
             debugBmp.recycle()
         } catch (_: Exception) {
         }
@@ -737,7 +789,8 @@ class ChartCaptureService : Service() {
     override fun onDestroy() {
         FloatingAnalyzerOverlay.setAnalyzeAction(null)
         FloatingAnalyzerOverlay.setAutoModeChangedAction(null)
-        FloatingAnalyzerOverlay.setDemoOutcomeAction(null)
+        FloatingAnalyzerOverlay.setExpiryModeChangedAction(null)
+        FloatingAnalyzerOverlay.setTradeOutcomeAction(null)
         FloatingAnalyzerOverlay.setEntryConfirmedAction(null)
         FloatingAnalyzerOverlay.setTradeClearedAction(null)
         FloatingAnalyzerOverlay.hide()
