@@ -792,6 +792,7 @@ object AnalysisLogger {
                 }
         } catch (e: Exception) {
             null
+           }
         }
     }
 
