@@ -469,7 +469,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showLastVisionDialog() {
+     private fun showLastVisionDialog() {
         val debugFile = File(cacheDir, ChartCaptureService.DEBUG_VISION_FILE)
         if (!debugFile.exists()) {
             Toast.makeText(this, "No vision scan recorded yet — run SCAN or AUTO first", Toast.LENGTH_SHORT).show()
@@ -500,11 +500,14 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Bot Vision View (Last Scan)")
             .setView(container)
+            .setNeutralButton("Save Photo") { _, _ ->
+                val saved = AnalysisLogger.saveBitmapToGallery(this, bmp, "LastScan")
+                Toast.makeText(this, if (saved != null) "Saved $saved" else "Save failed", Toast.LENGTH_SHORT).show()
+            }
             .setPositiveButton("Close") { _, _ -> bmp.recycle() }
             .setOnDismissListener { if (!bmp.isRecycled) bmp.recycle() }
             .show()
     }
-
 
     private fun showVisionHistoryDialog() {
         val records = AnalysisLogger.readVisionHistory(this)
@@ -520,13 +523,13 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Auto & Manual Vision History (${records.size})")
             .setItems(labels) { _, which ->
-                showSingleVisionHistoryRecord(records[which])
+                showSingleVisionHistoryRecord(records[which], which + 1)
             }
             .setNegativeButton("Close", null)
             .show()
     }
 
-    private fun showSingleVisionHistoryRecord(rec: AnalysisLogger.VisionScanRecord) {
+    private fun showSingleVisionHistoryRecord(rec: AnalysisLogger.VisionScanRecord, scanNumber: Int = 0) {
         val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
@@ -544,52 +547,34 @@ class MainActivity : Activity() {
         box.addView(metaText)
 
         val f = File(rec.imagePath)
-        if (f.exists()) {
-            val bmp = BitmapFactory.decodeFile(f.absolutePath)
-            if (bmp != null) {
-                val iv = ImageView(this).apply {
-                    setImageBitmap(bmp)
-                    adjustViewBounds = true
-                }
-                box.addView(iv)
+        val bmp = if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+        if (bmp != null) {
+            val iv = ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
             }
+            box.addView(iv)
         }
         scroll.addView(box)
 
-        AlertDialog.Builder(this)
-            .setTitle("Vision Scan • ${rec.asset}")
+        val prefix = if (scanNumber > 0) "#$scanNumber • " else ""
+        val builder = AlertDialog.Builder(this)
+            .setTitle("${prefix}Vision Scan • ${rec.asset}")
             .setView(scroll)
             .setPositiveButton("Back to List") { _, _ -> showVisionHistoryDialog() }
             .setNegativeButton("Close", null)
-            .show()
-    }
 
-    private fun showTradeJournalDialog() {
-        val records = AnalysisLogger.readTradeJournal(this)
-        if (records.isEmpty()) {
-            Toast.makeText(this, "No 3-snapshot trades recorded yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
-        val labels = records.mapIndexed { idx, r ->
-            val pSign = if (r.pnlDelta >= 0) "+" else "-"
-            val pnlStr = if (r.outcome in listOf("WIN", "LOSS", "REFUND")) {
-                String.format(Locale.US, " (%s$%.2f)", pSign, kotlin.math.abs(r.pnlDelta))
-            } else ""
-            val ghostTag = if (r.isGhost) "[GHOST] " else ""
-            "#${idx + 1} $ghostTag[${r.marketType}/${r.orientation}] ${r.asset} ${r.direction} (${r.score}pts • ${r.expiry}[${r.expiryMode}]) • ${r.outcome}$pnlStr • ${timeFmt.format(Date(r.signalTimestamp))}"
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("Trade Journal (${records.size} Sets)")
-            .setItems(labels) { _, which ->
-                showTradeJournalDetail(records[which])
+        if (bmp != null) {
+            val safeAsset = rec.asset.replace(Regex("[^A-Za-z0-9]"), "_")
+            builder.setNeutralButton("Save Photo") { _, _ ->
+                val saved = AnalysisLogger.saveBitmapToGallery(this, bmp, "Scan${scanNumber}_${safeAsset}")
+                Toast.makeText(this, if (saved != null) "Saved $saved" else "Save failed", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }
+        builder.show()
     }
 
-    private fun showTradeJournalDetail(rec: AnalysisLogger.TradeJournalRecord) {
+    private fun showTradeJournalDetail(rec: AnalysisLogger.TradeJournalRecord, tradeNumber: Int = 0) {
         val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
@@ -620,31 +605,60 @@ class MainActivity : Activity() {
         }
         box.addView(meta)
 
+        val safeAsset = rec.asset.replace(Regex("[^A-Za-z0-9]"), "_")
         val steps = listOf(
-            "1. SIGNAL SNAPSHOT (${timeFmt.format(Date(rec.signalTimestamp))})" to rec.signalImagePath,
-            "2. ENTRY SNAPSHOT (${if (rec.entryTimestamp > 0L) timeFmt.format(Date(rec.entryTimestamp)) else "N/A"})" to rec.entryImagePath,
-            "3. RESULT SNAPSHOT (${if (rec.resultTimestamp > 0L) timeFmt.format(Date(rec.resultTimestamp)) else "N/A"})" to rec.resultImagePath
+            Triple("1. SIGNAL SNAPSHOT (${timeFmt.format(Date(rec.signalTimestamp))})", rec.signalImagePath, "01_Signal"),
+            Triple("2. ENTRY SNAPSHOT (${if (rec.entryTimestamp > 0L) timeFmt.format(Date(rec.entryTimestamp)) else "N/A"})", rec.entryImagePath, "02_Entry"),
+            Triple("3. RESULT SNAPSHOT (${if (rec.resultTimestamp > 0L) timeFmt.format(Date(rec.resultTimestamp)) else "N/A"})", rec.resultImagePath, "03_Result")
         )
 
-        for ((titleStr, path) in steps) {
+        for ((titleStr, path, stageTag) in steps) {
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 6)
+            }
+
             val lbl = TextView(this).apply {
                 text = titleStr
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 12, 0, 6)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            box.addView(lbl)
+            headerRow.addView(lbl)
 
             val f = File(path)
-            if (path.isNotEmpty() && f.exists()) {
-                val bmp = BitmapFactory.decodeFile(f.absolutePath)
-                if (bmp != null) {
-                    val iv = ImageView(this).apply {
-                        setImageBitmap(bmp)
-                        adjustViewBounds = true
+            val bmp = if (path.isNotEmpty() && f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+            if (bmp != null) {
+                val saveStageBtn = Button(this).apply {
+                    text = "SAVE PHOTO"
+                    textSize = 11f
+                    setTextColor(Color.rgb(34, 197, 94))
+                    setBackgroundColor(Color.TRANSPARENT)
+                    setOnClickListener {
+                        val saved = AnalysisLogger.saveBitmapToGallery(
+                            this@MainActivity,
+                            bmp,
+                            "Trade${tradeNumber}_${safeAsset}_${stageTag}"
+                        )
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (saved != null) "Saved $saved" else "Save failed",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                    box.addView(iv)
                 }
+                headerRow.addView(saveStageBtn)
+            }
+
+            box.addView(headerRow)
+
+            if (bmp != null) {
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                }
+                box.addView(iv)
             } else {
                 val missing = TextView(this).apply {
                     text = "(Snapshot not captured)"
@@ -655,14 +669,14 @@ class MainActivity : Activity() {
         }
 
         scroll.addView(box)
+        val numPrefix = if (tradeNumber > 0) "#$tradeNumber • " else ""
         AlertDialog.Builder(this)
-            .setTitle("${rec.asset} • ${rec.outcome}")
+            .setTitle("$numPrefix${rec.asset} • ${rec.outcome}")
             .setView(scroll)
             .setPositiveButton("Back to List") { _, _ -> showTradeJournalDialog() }
             .setNegativeButton("Close", null)
             .show()
     }
-
 
     private fun launchSaveExportPicker() {
         val fileName = "otc_analyzer_audit_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.txt"
