@@ -85,13 +85,12 @@ object PriceAxisOCR {
     private val SINGLE_TICKER_REGEX = Regex(
         "\\b(CRYPTO\\s*IDX|BITCOIN|ETHEREUM|CARDANO|SOLANA|RIPPLE|LITECOIN|DOGECOIN|POLKADOT|AVALANCHE|CHAINLINK|TONCOIN|TRON|POLYGON|GOLD|SILVER|OIL|BRENT|WTI|US30|US100|US500|NAS100|SPX500|GER30|GER40|UK100|JPN225|AAPL|TSLA|AMZN|MSFT|NVDA|GOOGL|META|NFLX|INTC|AMD|BA|JPM|V|MA)\\b"
     )
-    private val OTC_REGEX = Regex("(?:\\bOTC\\b|_OTC\\b|\\(OTC\\))", RegexOption.IGNORE_CASE)
     private val TIMEFRAME_REGEX = Regex(
-        "^(?:([SMHD])\\s*(\\d{1,2})|(\\d{1,2})\\s*(SEC|MIN|HR|S|M|H))$",
+        "\\b(?:([SMHD])\\s*(\\d{1,2})|(\\d{1,2})\\s*(SEC|MIN|HR|S|M|H))\\b",
         RegexOption.IGNORE_CASE
     )
-    private val HMS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2}):(\\d{2})\\b")
-    private val MS_TIMER_REGEX = Regex("\\b(\\d{1,2}):(\\d{2})\\b")
+    private val HMS_TIMER_REGEX = Regex("(?<!\\d)(\\d{1,2}):(\\d{2}):(\\d{2})(?!\\d)")
+    private val MS_TIMER_REGEX = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})")
     private val PAYOUT_REGEX = Regex("\\b(\\d{2,3})\\s*%")
     private val AMOUNT_REGEX = Regex("^\\$?\\s*(\\d{1,6}(?:\\.\\d{1,2})?)\\s*$")
     fun analyze(
@@ -198,11 +197,11 @@ object PriceAxisOCR {
                 }
 
                 val inLivePriceBadgeZone = if (isLandscape) {
-                    cx in (screenWidth * 0.38).toInt()..(screenWidth * 0.68).toInt() &&
-                        cy in (screenHeight * 0.22).toInt()..(screenHeight * 0.84).toInt()
+                    cx in (screenWidth * 0.36).toInt()..(screenWidth * 0.70).toInt() &&
+                        cy in (screenHeight * 0.16).toInt()..(screenHeight * 0.86).toInt()
                 } else {
-                    cx in (screenWidth * 0.52).toInt()..(screenWidth * 0.86).toInt() &&
-                        cy in (screenHeight * 0.18).toInt()..(screenHeight * 0.62).toInt()
+                    cx in (screenWidth * 0.48).toInt()..(screenWidth * 0.92).toInt() &&
+                        cy in (screenHeight * 0.14).toInt()..(screenHeight * 0.67).toInt()
                 }
                 if (inLivePriceBadgeZone) {
                     chartTimerCandidates.add(bounds to text)
@@ -269,8 +268,8 @@ object PriceAxisOCR {
         val sorted = tradePanelCandidates.sortedWith(compareBy({ it.first.top }, { it.first.left }))
         for ((_, raw) in sorted) {
             if (raw.contains(":") || raw.contains("%")) continue
-            val cleaned = raw.trim().replace(",", "")
-            val match = AMOUNT_REGEX.matchEntire(cleaned) ?: continue
+                val cleaned = raw.trim().uppercase(Locale.US)
+                val match = TIMEFRAME_REGEX.find(cleaned) ?: continue
             val value = match.groupValues[1].toDoubleOrNull() ?: continue
             if (value in 1.0..50000.0) return value
         }
