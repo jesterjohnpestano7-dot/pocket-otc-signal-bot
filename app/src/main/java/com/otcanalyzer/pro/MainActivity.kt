@@ -574,6 +574,31 @@ class MainActivity : Activity() {
         builder.show()
     }
 
+    private fun showTradeJournalDialog() {
+        val records = AnalysisLogger.readTradeJournal(this)
+        if (records.isEmpty()) {
+            Toast.makeText(this, "No 3-snapshot trades recorded yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
+        val labels = records.mapIndexed { idx, r ->
+            val pSign = if (r.pnlDelta >= 0) "+" else "-"
+            val pnlStr = if (r.outcome in listOf("WIN", "LOSS", "REFUND")) {
+                String.format(Locale.US, " (%s$%.2f)", pSign, kotlin.math.abs(r.pnlDelta))
+            } else ""
+            val ghostTag = if (r.isGhost) "[GHOST] " else ""
+            "#${idx + 1} $ghostTag[${r.marketType}/${r.orientation}] ${r.asset} ${r.direction} (${r.score}pts • ${r.expiry}[${r.expiryMode}]) • ${r.outcome}$pnlStr • ${timeFmt.format(Date(r.signalTimestamp))}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Trade Journal (${records.size} Sets)")
+            .setItems(labels) { _, which ->
+                showTradeJournalDetail(records[which], which + 1)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun showTradeJournalDetail(rec: AnalysisLogger.TradeJournalRecord, tradeNumber: Int = 0) {
         val timeFmt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
         val scroll = ScrollView(this)
